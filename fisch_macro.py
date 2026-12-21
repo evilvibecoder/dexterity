@@ -1,5 +1,5 @@
 """
-Dexterity v1.2  -  Fisch auto fish, by elderclock
+Dexterity v1.1  -  Fisch auto fish, by elderclock
 
 Macro for the Roblox game Fisch. It only reads the screen and sends normal
 mouse / keyboard input; it never touches the game's memory.
@@ -34,12 +34,14 @@ import customtkinter as ctk
 
 from autofisch.config import AppConfig, RoiConfig
 from autofisch.engine import FischEngine
+from autofisch.appraise import AutoAppraiser, to_rel
 from autofisch.state_machine import BotState, FishingBot
 from autofisch.win32_utils import (
     HotkeyPoller,
     VK_RETURN,
     ensure_roblox_cast_ready,
     find_roblox_client_rect,
+    get_cursor_pos,
     key_tap,
     mouse_down,
     mouse_up,
@@ -47,7 +49,7 @@ from autofisch.win32_utils import (
 )
 
 APP_NAME = "Dexterity"
-VERSION = "1.2"
+VERSION = "1.1"
 AUTHOR = "elderclock"
 
 BASE_DIR = Path(os.path.dirname(sys.executable if getattr(sys, "frozen", False)
@@ -72,9 +74,9 @@ ROD_PROFILES = {
     "Lullaby (special)": "lullaby",
     "Legacy white-bar detector": "normal_white",
 }
-from autofisch.rodpresets import ROD_PRESETS, PRESET_BY_MODE, is_preset, wait_for_lure
+from autofisch.rodpresets import ROD_PRESETS, PRESET_BY_MODE, bar_width_for, is_preset, wait_for_lure
 _legacy = ROD_PROFILES.pop("Legacy white-bar detector")
-for _lab, (_mode, _eq, _lure, _note) in ROD_PRESETS.items():
+for _lab, (_mode, _eq, _lure, _ctl, _note) in ROD_PRESETS.items():
     ROD_PROFILES[_lab] = _mode
 ROD_PROFILES["Legacy white-bar detector"] = _legacy
 PROFILE_LABEL = {v: k for k, v in ROD_PROFILES.items()}
@@ -84,7 +86,7 @@ DEFAULT_EQUIP = {AUTO: "no-life", "pinion": "pinion", "astraeus_serenade": "astr
                  "masterline": "masterline", "blade_of_glorp": "glorp", "lullaby": "lullaby",
                  "normal_white": ""}
 DEFAULT_EQUIP.update({v[0]: v[1] for v in ROD_PRESETS.values()})
-FISCH_ENGINE_MODES = {AUTO, "pinion"} | {v[0] for v in ROD_PRESETS.values()}
+FISCH_ENGINE_MODES = {AUTO, "pinion", "halibut_harpoon"} | {v[0] for v in ROD_PRESETS.values()}
 SPEEDS = {   # cast_hold, recast_delay, post_cast, reel_end_grace
     "Turbo": (0.28, 0.68, 0.08, 0.35),
     "Fast": (0.32, 0.75, 0.08, 0.38),
@@ -467,6 +469,8 @@ class App:
 
         self.bot = self.make_bot()
         self.hotkeys = HotkeyPoller((VK_F6, VK_F7)) if IS_WIN else None
+        self.appraiser = None
+        self.appr_win = None
         self.started_at = None
         self.starting = 0
         self.preview = False
@@ -901,8 +905,12 @@ class App:
         self.equip_var.trace_add("write", on_equip)
         ctk.CTkEntry(er, textvariable=self.equip_var, width=280, fg_color=C["card2"], border_color=C["border"],
                      text_color=C["text"], font=F(12)).pack(side="left")
-        ctk.CTkLabel(er, text="rod to equip for this preset (Auto-equip on)",
+        ctk.CTkLabel(er, text="rod for this preset (Auto-equip)",
                      text_color=C["muted"], font=F(10)).pack(side="left", padx=(12, 0))
+        ctk.CTkButton(er, text="Auto Appraise", width=150, height=30, fg_color=C["card2"],
+                      hover_color=C["card2_h"], text_color=C["text"], border_width=1,
+                      border_color=C["accent"], font=F(12, "bold"),
+                      command=self.open_appraise).pack(side="right")
         chips = ctk.CTkFrame(quick, fg_color="transparent")
         chips.pack(fill="x", padx=16, pady=(2, 12))
         self.chip = {}
@@ -1081,8 +1089,8 @@ class App:
         self.switch(f, "Save debug snapshots", lambda: self.ui.get("debug", True), self.set_debug,
                     sub="Saves a few minigame frames to fisch_debug\\v6 to help fix problems")
         self.header(f, "EASE OF USE")
-        self.switch(f, "Pause when you leave Roblox", lambda: self.cfg.pause_unfocused,
-                    lambda v: setattr(self.cfg, "pause_unfocused", v),
+        self.switch(f, "Pause when you leave Roblox", lambda: self.cfg.pause_when_unfocused,
+                    lambda v: setattr(self.cfg, "pause_when_unfocused", v),
                     sub="Lets go of the mouse while you use another window; carries on when you click back")
         self.slider(f, "Re-check the rod after N dry casts", "unstick_after", 0, 10, 10,
                     lambda v: "off" if int(v) == 0 else f"{int(v)} casts",
@@ -1093,8 +1101,17 @@ class App:
         self.switch(f, "Use a hotbar item every few minutes", lambda: self.cfg.timed_item,
                     lambda v: setattr(self.cfg, "timed_item", v),
                     sub="Totem, sundial, bait crate... - holds it, clicks once, then takes the rod back")
-        self.entry(f, "Item hotbar slot", "timed_item_key", sub="2-9 (slot 1 is the rod)")
+        self.entry(f, "Item hotbar slot", "timed_item_key", sub="3-9 (1 is the rod, 2 is the Equipment Bag)")
         self.slider(f, "Use it every", "timed_item_every_min", 1, 60, 59, lambda v: f"{int(v)} min")
+        self.switch(f, "Lower Roblox graphics on start", lambda: self.cfg.lower_graphics,
+                    lambda v: setattr(self.cfg, "lower_graphics", v),
+                    sub="Presses Shift+F10 a few times (needs Graphics Mode: Manual) - smoother on low-end PCs")
+        self.switch(f, "Zoom the camera in on start", lambda: self.cfg.zoom_in_start,
+                    lambda v: setattr(self.cfg, "zoom_in_start", v),
+                    sub="Scrolls all the way in, then a little back out, like most Fisch macros")
+        self.switch(f, "Webhook alert if Roblox closes", lambda: self.ui.get("webhook_crash", True),
+                    lambda v: self.ui.__setitem__("webhook_crash", v),
+                    sub="Pings your webhook when Roblox disappears while fishing (crash / disconnect)")
         self.header(f, "SETTINGS FILE")
         r = self.row(f, "Share or back up your settings", "Your webhook URL is never put in the file")
         ctk.CTkButton(r, text="Import...", width=90, fg_color=C["card2"], hover_color=C["card2_h"],
@@ -1190,8 +1207,10 @@ class App:
         if mode == "halibut_harpoon":
             self.cfg.halibut_auto_crit = True        # chase the (!) harpoon marks by default
         note = ""
+        self.cfg.expected_bar_width = 0.0
         if is_preset(mode):
-            _lab, _eq, lure, note = PRESET_BY_MODE[mode]
+            _lab, _eq, lure, ctl, note = PRESET_BY_MODE[mode]
+            self.cfg.expected_bar_width = bar_width_for(ctl)
             wt = wait_for_lure(lure)
             if wt:
                 self.cfg.wait_timeout_sec = float(wt)
@@ -1209,6 +1228,126 @@ class App:
         self.bot = self.make_bot()
         self.log(f"Rod profile: {label}" + (f"  ({note})" if note else "")
                  + (f"  (auto-equip: {self.cfg.equip_rod})" if self.cfg.equip_rod else ""))
+
+    # ----------------------------------------------------------------- auto appraise (gamepass)
+    def open_appraise(self):
+        if getattr(self, "appr_win", None) is not None:
+            try:
+                self.appr_win.deiconify()
+                self.appr_win.lift()
+                return
+            except Exception:
+                self.appr_win = None
+        cfg = self.ui.setdefault("appraise", {"count": 20, "delay": 2.5})
+        w = ctk.CTkToplevel(self.root)
+        w.title(f"{APP_NAME} - Auto Appraise")
+        w.geometry("560x560")
+        w.configure(fg_color=C["bg"])
+        w.attributes("-topmost", True)
+        self.appr_win = w
+
+        def closed():
+            if self.appraiser is not None:
+                self.appraiser.stop()
+            self.appr_win = None
+            w.destroy()
+        w.protocol("WM_DELETE_WINDOW", closed)
+        f = ctk.CTkScrollableFrame(w, fg_color=C["card"], corner_radius=C["radius"])
+        f.pack(fill="both", expand=True, padx=12, pady=12)
+        ctk.CTkLabel(f, text="Auto Appraise  (Appraise Anywhere gamepass)", text_color=C["text"],
+                     font=F(15, "bold")).pack(anchor="w", padx=10, pady=(8, 2))
+        ctk.CTkLabel(f, text=("1. In Fisch, open your inventory and select the fish to appraise.\n"
+                              "2. Press Set, then hover the mouse over that button in Roblox for 3 s.\n"
+                              "3. Press Start. F7 stops it any time. Each appraisal costs C$."),
+                     text_color=C["muted"], font=F(11), justify="left").pack(anchor="w", padx=10)
+        status = {}
+        rows = (("appraise", "Appraise button", "in your inventory (needed)"),
+                ("confirm", "Yes / confirm button", "if a pop-up asks (optional)"),
+                ("watch", "Watch spot", "stops when it changes, e.g. a mutation tag (optional)"))
+        for key, label, sub in rows:
+            r = self.row(f, label, sub)
+            st = ctk.CTkLabel(r, text="", text_color=C["muted"], font=F(11), width=110, anchor="e")
+            ctk.CTkButton(r, text="Clear", width=56, fg_color=C["card2"], hover_color=C["card2_h"],
+                          text_color=C["text"], font=F(11),
+                          command=lambda k=key: (cfg.pop(k, None), self.save(), refresh())).pack(side="right")
+            ctk.CTkButton(r, text="Set", width=56, fg_color=C["accent"], hover_color=C["accent_h"],
+                          text_color=C["accent_t"], font=F(11, "bold"),
+                          command=lambda k=key: pick(k, 3)).pack(side="right", padx=(0, 6))
+            st.pack(side="right", padx=(0, 8))
+            status[key] = st
+
+        def refresh():
+            for k, st in status.items():
+                v = cfg.get(k)
+                st.configure(text="\u2714 set" if v else "not set",
+                             text_color=C["green"] if v else C["muted"])
+
+        def pick(key, left):
+            if left > 0:
+                status[key].configure(text=f"hover... {left}", text_color=C["amber"])
+                w.after(1000, lambda: pick(key, left - 1))
+                return
+            rect = find_roblox_client_rect() if IS_WIN else None
+            pt = to_rel(rect, *get_cursor_pos()) if rect else None
+            if pt is None:
+                status[key].configure(text="not on Roblox", text_color=C["red"])
+                return
+            cfg[key] = list(pt)
+            self.save()
+            refresh()
+        refresh()
+        nv = tk.StringVar(value=str(cfg.get("count", 20)))
+        dv = tk.StringVar(value=str(cfg.get("delay", 2.5)))
+        r = self.row(f, "How many appraisals", "stops after this many")
+        ctk.CTkEntry(r, textvariable=nv, width=70, fg_color=C["card2"], border_color=C["border"],
+                     text_color=C["text"], font=F(12)).pack(side="right")
+        r = self.row(f, "Seconds between appraisals", "raise it if appraisals get skipped")
+        ctk.CTkEntry(r, textvariable=dv, width=70, fg_color=C["card2"], border_color=C["border"],
+                     text_color=C["text"], font=F(12)).pack(side="right")
+        prog = ctk.CTkLabel(f, text="", text_color=C["text"], font=F(12))
+        btn = ctk.CTkButton(f, text="\u25B6  Start appraising", height=44, fg_color=C["accent"],
+                            hover_color=C["accent_h"], text_color=C["accent_t"], font=F(14, "bold"))
+
+        def done(why):
+            self.root.after(0, lambda: btn.configure(text="\u25B6  Start appraising"))
+
+        def toggle():
+            if self.appraiser is not None and self.appraiser.running:
+                self.appraiser.stop()
+                return
+            if not cfg.get("appraise"):
+                prog.configure(text="Set the Appraise button first.", text_color=C["red"])
+                return
+            if self.bot.is_running:
+                self.stop()
+            try:
+                cfg["count"] = max(1, int(nv.get()))
+                cfg["delay"] = max(0.8, float(dv.get()))
+            except ValueError:
+                prog.configure(text="Count and seconds must be numbers.", text_color=C["red"])
+                return
+            self.save()
+            self.appraiser = AutoAppraiser(tuple(cfg["appraise"]),
+                                           tuple(cfg["confirm"]) if cfg.get("confirm") else None,
+                                           tuple(cfg["watch"]) if cfg.get("watch") else None,
+                                           cfg["count"], cfg["delay"],
+                                           lambda m: self.root.after(0, lambda: self.log(m)), done)
+            self.appraiser.start()
+            btn.configure(text="\u25A0  Stop (F7)")
+            self.log(f"Auto appraise: {cfg['count']} appraisals, F7 to stop")
+
+        def tick():
+            if self.appr_win is None:
+                return
+            a = self.appraiser
+            if a is not None:
+                prog.configure(text=f"Appraised {a.done} / {a.count}" + ("" if a.running else "  - finished"),
+                               text_color=C["text"])
+            w.after(300, tick)
+        btn.configure(command=toggle)
+        btn.pack(fill="x", padx=10, pady=(12, 4))
+        prog.pack(anchor="w", padx=10, pady=(0, 10))
+        tick()
 
     def run_setup_check(self):
         for ch in list(self.report_box.winfo_children()):
@@ -1488,7 +1627,13 @@ class App:
                 try:
                     rect = find_roblox_client_rect()
                     if rect:
-                        FischEngine(self.cfg, None)._equip_from_bag(rect)
+                        import mss
+                        eng = FischEngine(self.cfg, None)
+                        with mss.mss() as sct:
+                            eng._equip_from_bag(rect, sct)
+                            time.sleep(0.4)
+                            # the bag only equips it: take it out of slot 1 like the Auto engine does
+                            eng._ensure_rod(sct, rect, equip_first=False)
                 except Exception as e:
                     msg = str(e)
                     self.root.after(0, lambda: self.log(f"Auto-equip failed: {msg}"))
@@ -1982,6 +2127,8 @@ class App:
                         self.toggle()
                     elif vk == VK_F7:
                         self.stop()
+                        if self.appraiser is not None:
+                            self.appraiser.stop()
         except Exception:
             pass
         low = bool(getattr(self.cfg, "low_perf", False))
@@ -2100,6 +2247,15 @@ class App:
         if now - self._roblox_t > 1.0:
             self._roblox_t = now
             self._roblox_ok = (not IS_WIN) or find_roblox_client_rect() is not None
+            if running and not self.preview and not self._roblox_ok:
+                self._gone_n = getattr(self, "_gone_n", 0) + 1
+                if self._gone_n == 10 and self.ui.get("webhook_crash", True) and self.ui.get("webhook_url"):
+                    try:
+                        self.send_webhook(self._webhook_summary(tel, "\u26A0 Roblox closed or disconnected"))
+                    except Exception:
+                        pass
+            else:
+                self._gone_n = 0
         self.show_val("check", self.check_lbl,
                       text="\u2714  Roblox window found" if self._roblox_ok else "\u2716  Roblox window not found",
                       text_color=C["green"] if self._roblox_ok else C["red"])

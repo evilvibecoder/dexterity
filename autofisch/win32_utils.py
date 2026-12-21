@@ -458,3 +458,52 @@ def setup_report():
                 "Roblox is focused" if is_roblox_foreground()
                 else "Roblox isn't focused right now (Start focuses it for you)"))
     return out
+
+
+# ---- camera / graphics prep (plain input, same as a player would do) -------------------------
+MOUSEEVENTF_WHEEL = 0x0800
+
+
+def mouse_wheel(notches: int) -> None:
+    """Scroll the wheel: positive = up (zoom in), negative = down."""
+    inp = INPUT()
+    inp.type = INPUT_MOUSE
+    inp.mi = MOUSEINPUT(dx=0, dy=0, mouseData=ctypes.c_uint32(120 * int(notches)).value,
+                        dwFlags=MOUSEEVENTF_WHEEL, time=0, dwExtraInfo=0)
+    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
+def _key_event(vk_code: int, up: bool) -> None:
+    scan = int(user32.MapVirtualKeyW(vk_code, MAPVK_VK_TO_VSC))
+    if scan == 0:
+        return
+    inp = INPUT()
+    inp.type = INPUT_KEYBOARD
+    inp.ki = KEYBDINPUT(wVk=0, wScan=scan,
+                        dwFlags=KEYEVENTF_SCANCODE | (KEYEVENTF_KEYUP if up else 0),
+                        time=0, dwExtraInfo=0)
+    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
+def lower_roblox_graphics(steps: int = 10) -> None:
+    """Shift+F10 lowers Roblox's graphics quality one step (manual graphics mode)."""
+    VK_SHIFT, VK_F10 = 0x10, 0x79
+    _key_event(VK_SHIFT, False)
+    time.sleep(0.03)
+    try:
+        for _ in range(steps):
+            key_tap(VK_F10, hold_sec=0.02)
+            time.sleep(0.05)
+    finally:
+        _key_event(VK_SHIFT, True)
+
+
+def zoom_camera_in(back_out: int = 2) -> None:
+    """Zoom all the way in (first person stops at the limit), then a few notches back out."""
+    for _ in range(25):
+        mouse_wheel(1)
+        time.sleep(0.02)
+    time.sleep(0.15)
+    for _ in range(max(0, back_out)):
+        mouse_wheel(-1)
+        time.sleep(0.05)

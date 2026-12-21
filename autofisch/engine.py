@@ -19,6 +19,7 @@ import csv
 import os
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Tuple
@@ -28,6 +29,7 @@ import numpy as np
 from .config import AppConfig
 from .controller import ReelController
 from .detector import DetectionResult, detect_shake_button
+from .harpoon import HarpoonAim
 from .state_machine import BotState, BotTelemetry
 from .vision import ReelVision
 from .castmeter import CastMeter
@@ -42,6 +44,8 @@ from .win32_utils import (
     ensure_roblox_cast_ready,
     find_roblox_client_rect,
     is_roblox_foreground,
+    lower_roblox_graphics,
+    zoom_camera_in,
     key_tap,
     mouse_down,
     mouse_up,
@@ -69,7 +73,7 @@ class EngineTelemetry(BotTelemetry):
 class FischEngine:
     """Same public surface as autofisch.state_machine.FishingBot."""
 
-    CONFIRM_FRAMES = 3
+    CONFIRM_FRAMES = 4          # same track, same bar size, 4 frames in a row (no fake bites)
     LOST_AFTER = 0.65           # minigame must be gone this long before the reel counts as over
     SHAKE_GONE_RECAST = 2.2      # s without a shake prompt after one was seen
     MAX_REEL = 90.0
@@ -209,6 +213,60 @@ class FischEngine:
         threading.Thread(target=work, daemon=True).start()
 
     @staticmethod
+    def _find_progress(img: np.ndarray, vr, known_f: Optional[float]):
+        """Progress under the track, found by looking for its dark container row instead of
+        assuming a fixed offset (the offset changes with camera zoom / UI scale).
+        Returns (fill 0..1 or None, offset factor used or None)."""
+        try:
+            ty0, ty1 = vr.track_rows
+            tx0, tx1 = vr.track_cols
+            th = ty1 - ty0 + 1
+            cx = 0.5 * (tx0 + tx1)
+            half = 0.27 * (tx1 - tx0) * 0.97
+            x0, x1 = int(cx - half), int(cx + half)
+            if x0 < 0 or x1 >= img.shape[1] or x1 - x0 < 20:
+                return None, None
+            f = known_f
+            if f is None:
+                best, best_f = 0.0, None
+                for ff in np.arange(0.7, 2.05, 0.05):
+                    y = int(ty1 + ff * th)
+                    if y + 1 >= img.shape[0]:
+                        break
+                    lum = img[y, x0:x1, :3].astype(np.int16).mean(axis=1)
+                    dark = float((lum < 60).mean())
+                    bright = float((lum > 190).mean())
+                    # the bar row is all near-black (empty part) or bright (fill)
+                    sc = dark + bright
+                    if sc > best + 0.01:
+                        best, best_f, best_mix = sc, float(ff), min(dark, bright)
+                if best_f is None or best < 0.85:
+                    return None, None
+                f = best_f
+                lock = best_mix >= 0.04        # saw both empty and fill: sure it's the bar
+            else:
+                lock = True
+            y = int(ty1 + f * th)
+            if y + 2 >= img.shape[0]:
+                return None, None
+            row = np.median(img[y - 1:y + 2, x0:x1, :3].astype(np.int16), axis=0)
+            lum = row.mean(axis=1)
+            n = row.shape[0]
+            k = max(3, n // 25)
+            ref_r = np.median(row[-k:], axis=0)
+            ref_l = np.median(row[:k], axis=0)
+            if float(np.abs(ref_l - ref_r).sum()) >= 60:
+                dist = np.abs(row - ref_r).sum(axis=1)
+                return float((dist >= 60).mean()), (f if lock else None)
+            if float((lum < 60).mean()) >= 0.9:
+                return 0.0, (f if lock else None)
+            if float((lum > 150).mean()) >= 0.9:
+                return 1.0, (f if lock else None)
+            return None, (f if lock else None)
+        except Exception:
+            return None, None
+
+    @staticmethod
     def _read_progress(img: np.ndarray, vr, below: float = 1.45) -> Optional[float]:
         """Fill of the progress bar under the track (0..1), color-agnostic."""
         try:
@@ -274,6 +332,15 @@ class FischEngine:
         paused_t: Optional[float] = None
         dry_casts = 0
         item_t = -1e9
+        prepped = False
+        strict_w: Optional[float] = None       # last bar width the strict detector saw
+        strict_cols = None                      # last track columns the strict detector saw
+        prog_f: Optional[float] = None          # where the progress bar sits (x track height)
+        prog_hist: deque = deque(maxlen=120)
+        harpoon = HarpoonAim(always_sure=(cfg.detector_mode == "halibut_harpoon"))
+        harp_on = (not pinion) and bool(getattr(cfg, "halibut_auto_crit", True))
+        harp_tick = 0
+        img_oy = 0                              # client y of the captured image's top row
         notes = NoteTracker()
         ctrl = ReelController(cfg)
         state = BotState.PREVIEW if preview else BotState.CASTING
@@ -321,7 +388,7 @@ class FischEngine:
             rx, ry, rw, rh = rect
 
             # ------------------------------------------------ pause while you use another window
-            if not preview and getattr(cfg, "pause_unfocused", True):
+            if not preview and getattr(cfg, "pause_when_unfocused", False):
                 fg = is_roblox_foreground()
                 if fg:
                     had_focus = True
@@ -340,6 +407,19 @@ class FischEngine:
                     if not self._sleep(0.2):
                         break
                     continue
+
+            # ------------------------------------------------ camera / graphics prep, once per start
+            if not prepped and not preview and state == BotState.CASTING:
+                prepped = True
+                if getattr(cfg, "lower_graphics", False) or getattr(cfg, "zoom_in_start", False):
+                    self._set(message="Preparing the camera", roblox_found=True)
+                    ensure_roblox_cast_ready(rect)
+                    if getattr(cfg, "lower_graphics", False):
+                        lower_roblox_graphics(10)
+                    if getattr(cfg, "zoom_in_start", False):
+                        zoom_camera_in(2)
+                    if not self._sleep(0.3):
+                        break
 
             # ------------------------------------------------ session time limit (between fish)
             mins = int(getattr(cfg, "session_minutes", 0) or 0)
@@ -437,15 +517,29 @@ class FischEngine:
                         b0, b1 = band[0], min(sh, band[1])
                         img = self._grab(sct, rx + sx, ry + sy + b0, sw, b1 - b0)
                         vr = vision.analyze(img, rw, rh, sx, row_off=b0)
+                        img_oy = sy + b0
                     else:
                         img = self._grab(sct, rx + sx, ry + sy, sw, sh)
                         vr = vision.analyze(img, rw, rh, sx)
+                        img_oy = sy
+                    if vr.present and vr.det.bar_width is not None:
+                        strict_w = float(vr.det.bar_width)
+                        strict_cols = vr.track_cols
                     if state == BotState.REELING and not vr.present and vision_loose is not None:
                         # flash / beam / screen shake: full area, relaxed brightness test
                         img2 = self._grab(sct, rx + sx, ry + sy, sw, sh)
                         vr2 = vision_loose.analyze(img2, rw, rh, sx)
+                        ref_w = strict_w or float(getattr(cfg, "expected_bar_width", 0.0) or 0.0)
+                        if vr2.present and ref_w > 0 and vr2.det.bar_width is not None \
+                                and abs(vr2.det.bar_width - ref_w) > 0.12:
+                            vr2.present = False           # wrong shape: not our bar
+                        if vr2.present and strict_cols is not None and vr2.track_cols is not None \
+                                and (abs(vr2.track_cols[0] - strict_cols[0]) > 0.03 * rw
+                                     or abs(vr2.track_cols[1] - strict_cols[1]) > 0.03 * rw):
+                            vr2.present = False           # somewhere else on screen: not our track
                         if vr2.present:
                             img, vr = img2, vr2
+                            img_oy = sy
                             loose_hits += 1
                             if loose_hits in (1, 40):
                                 self._save_debug(img2, "flash")
@@ -459,9 +553,15 @@ class FischEngine:
                 fps = fps_n / (now - fps_t)
                 fps_n, fps_t = 0, now
             if vr.present:
-                p = self._read_progress(img, vr, 1.25 if pinion else 1.45)
+                if pinion:
+                    p = self._read_progress(img, vr, 1.25)
+                else:
+                    p, f = self._find_progress(img, vr, prog_f)
+                    if f is not None:
+                        prog_f = f
                 if p is not None:
                     progress = p
+                    prog_hist.append((now, p))
 
             # ------------------------------------------------ PREVIEW
             if state == BotState.PREVIEW:
@@ -475,14 +575,22 @@ class FischEngine:
             # ------------------------------------------------ WAITING (shake + bite)
             if state == BotState.WAITING:
                 # the minigame must be seen in a row, at the same place (no ghosts)
+                bw = float(det.bar_width or 0.0) if vr.present else 0.0
+                exp_w = float(getattr(cfg, "expected_bar_width", 0.0) or 0.0)
+                if vr.present and exp_w > 0 and abs(bw - exp_w) > 0.15:
+                    vr.present = False                    # not this rod's bar size: scenery
+                    vr.reason = f"bar {bw:.2f} wide, rod's is {exp_w:.2f}"
                 if vr.present and (confirm == 0 or (confirm_key is not None and
                                    abs(vr.track_rows[0] - confirm_key[0]) <= 3 and
-                                   abs(vr.track_cols[0] - confirm_key[1]) <= 4)):
+                                   abs(vr.track_cols[0] - confirm_key[1]) <= 4 and
+                                   abs(vr.track_cols[1] - confirm_key[2]) <= 4 and
+                                   abs(bw - confirm_key[3]) <= 0.04)):
                     confirm += 1
-                    confirm_key = (vr.track_rows[0], vr.track_cols[0])
+                    confirm_key = (vr.track_rows[0], vr.track_cols[0], vr.track_cols[1], bw)
                 else:
                     confirm = 1 if vr.present else 0
-                    confirm_key = (vr.track_rows[0], vr.track_cols[0]) if vr.present else None
+                    confirm_key = ((vr.track_rows[0], vr.track_cols[0], vr.track_cols[1], bw)
+                                   if vr.present else None)
                 if now - wait_save_t > 20.0 and self._wait_saved < 8:
                     wait_save_t = now
                     self._wait_saved += 1
@@ -496,8 +604,11 @@ class FischEngine:
                     notes = NoteTracker()
                     state, state_t = BotState.REELING, now
                     reel_start = last_seen = now
+                    prog_f = None
+                    harpoon.reset()
                     dry_casts = 0
                     loose_hits = 0
+                    strict_w = float(det.bar_width) if det.bar_width is not None else None
                     if vision_loose is not None:
                         vision_loose.reset()
                     bar_hist.clear()
@@ -575,7 +686,10 @@ class FischEngine:
                 if gone >= lost_after or now - reel_start > self.MAX_REEL:
                     self._hold(False)
                     dur = last_seen - reel_start
-                    caught = (progress >= 0.5) if progress is not None else (dur >= 1.0)
+                    recent = [pp for tt, pp in prog_hist if tt >= last_seen - 1.0]
+                    best_p = max(recent) if recent else progress
+                    caught = (best_p >= 0.5) if best_p is not None else (dur >= 1.0)
+                    prog_hist.clear()
                     with self._lock:
                         if dur < 0.6 and not caught:
                             pass                      # blip, not a real reel
@@ -605,6 +719,32 @@ class FischEngine:
                                                bar_center=det.bar_center, bar_width=det.bar_width,
                                                fish_confidence=det.fish_confidence)
                         self._set(notes_caught=notes.caught, notes_missed=notes.missed)
+                    if harp_on and vr.present and det.bar_center is not None and det.fish_x is not None:
+                        harp_tick += 1
+                        if harp_tick % (3 if low else 2) == 0 and vr.track_rows and vr.track_cols:
+                            ty0, ty1 = vr.track_rows
+                            tx0, tx1 = vr.track_cols
+                            th = max(4, ty1 - ty0 + 1)
+                            sh_h = int(3.2 * th)
+                            top = img_oy + ty0 - sh_h
+                            if top >= 0 and tx1 - tx0 > 60:
+                                try:
+                                    strip = self._grab(sct, rx + sx + tx0, ry + top, tx1 - tx0, sh_h)
+                                except Exception:
+                                    strip = None
+                                was = harpoon.confirmed
+                                harpoon.look(strip, det.fish_x, now)
+                                if harpoon.confirmed > was:
+                                    if harpoon.confirmed == 1:
+                                        self._set(message="Halibut harpoons spotted - covering the (!)")
+                                    if self._debug_saved < 40 and harpoon.confirmed <= 3 and strip is not None:
+                                        self._save_debug(strip, "harpoon")
+                        if harpoon.active:
+                            tgt = harpoon.target(det.fish_x, det.bar_center, det.bar_width or 0.3, now)
+                            cdet = DetectionResult(active=True, fish_detected=True, bar_detected=True,
+                                                   fish_x=tgt, bar_left=det.bar_left, bar_right=det.bar_right,
+                                                   bar_center=det.bar_center, bar_width=det.bar_width,
+                                                   fish_confidence=det.fish_confidence)
                     out = ctrl.update(cdet, now)
                     hold = bool(out.hold_mouse)
                     self._hold(hold)
@@ -778,7 +918,9 @@ class FischEngine:
     def _use_timed_item(self, sct, rect) -> None:
         """Hold the item in the chosen hotbar slot, click to use it, then take the rod again."""
         key = str(getattr(self.config, "timed_item_key", "3") or "3").strip()[:1]
-        if not key.isdigit() or key in ("0", "1"):
+        if not key.isdigit() or key in ("0", "1", "2"):
+            if key == "2":
+                self._set(message="Timed item skipped: slot 2 is the Equipment Bag - use 3-9")
             return
         self._set(message=f"Using the item in slot {key}")
         ensure_roblox_cast_ready(rect)

@@ -1,4 +1,4 @@
-Dexterity v1.2  -  Fisch auto fish, by elderclock
+Dexterity v1.1  -  Fisch auto fish, by elderclock
 =================================================
 
 Auto-fish macro for the Roblox game Fisch. It only looks at the screen and
@@ -12,9 +12,13 @@ Quick start
 Rod profiles
   - Auto / any rod: works with any normal rod, any bar color, any world tint.
   - Pinion's Aria (beta): follows the fish and keeps falling notes inside the bar.
-  - Rod presets (Seraphic, Heaven's, No-Life, Poseidon, Zeus, Kraken, Tempest, Trident,
-    Aurora, Voyager, Ancient Idol and more): run on the Auto engine and set the rod name for
-    auto-equip and a bite wait that fits the rod's lure speed. Type in the Rod list to search.
+  - 32 rod presets (Seraphic, Heaven's, No-Life, Poseidon, Zeus, Kraken, Tempest, Trident,
+    Aurora, Voyager, Ancient Idol, Dreambreaker, Apollo's Sunshot, Poseidon's Lance, the Oaths
+    and more): run on the Auto engine and set the rod name for auto-equip, a bite wait that
+    fits the rod's lure speed, and the rod's bar size (30% + Control), which is used to throw
+    out look-alikes in the scenery. Type in the Rod list to search.
+    Not supported yet: Tranquility Rod (4-lane rhythm game), Bellona's Waraxe (two minigames
+    at once), Requiem (extra clicks delete the fish).
   - "(special)" profiles: only for rods with a different minigame.
   - Beams and flashes (Seraphic's Divine Judgement, Voyager, Idol's Judgement) no longer
     end the reel early: it keeps tracking the bar through them.
@@ -28,14 +32,26 @@ Perfect cast
   If no meter shows up it just casts normally. "Release point" in Tuning fine-tunes it.
 
 Ease of use (Tuning > Ease of use)
-  - Pause when you leave Roblox: lets go of the mouse while you use another window and
+  - Pause when you leave Roblox (off by default): lets go of the mouse while you use another window and
     carries on when you click back into Roblox.
   - Re-check the rod after N dry casts: if nothing bites several times in a row, it makes
     sure the rod is still held (re-equips it if Auto-equip is on).
   - Stop after N minutes.
   - Use a hotbar item every few minutes (totem, sundial...): holds that slot, clicks once,
     then takes the rod back.
+  - Lower Roblox graphics on start (Shift+F10) and zoom the camera in on start.
+  - Webhook alert if Roblox closes or disconnects while fishing.
   - Settings file: export / import your settings (the webhook URL is never included).
+
+Auto Appraise (Appraise Anywhere gamepass)
+  Home > Auto Appraise. Open your inventory with the fish selected, then point out the
+  Appraise button (and the Yes button if a pop-up asks) by pressing Set and hovering over it
+  for 3 seconds. Optional watch spot: it stops when that spot changes (e.g. where a mutation
+  tag would show). Set how many appraisals; F7 stops it. Each appraisal costs C$.
+
+Fake-bite protection
+  A bite only counts when the same track, at the same place and with the same bar size, is
+  seen 4 frames in a row. With a rod preset the bar must also match that rod's size.
 
 Setup check
   Setup > Run setup check tells you if Roblox is found, its size, display scaling, and
@@ -54,7 +70,7 @@ Themes
   editor themes. Tuning > Theme image lets you put your own picture on a theme.
 
 Sharing
-  Share Dexterity_v1.2.zip (the exe + this readme). Don't share the files that appear next to
+  Share Dexterity_v1.1.zip (the exe + this readme). Don't share the files that appear next to
   the exe after you use it: fischmacro_ui.json holds your webhook URL, fisch_debug has
   screenshots of your game, theme_images has your pictures.
 

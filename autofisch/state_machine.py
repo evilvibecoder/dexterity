@@ -375,6 +375,9 @@ class FishingBot:
         state_entered = time.perf_counter()
         last_seen_bar = 0.0
         last_seen_fish = 0.0
+        lull_real_t = 0.0          # [Dexterity] last frame with REAL Lullaby evidence
+        lull_last_ang = None
+        reel_t0 = 0.0
         confirm_frames = 0
         last_shake_time = 0.0
         fps_frames = 0
@@ -534,6 +537,8 @@ class FishingBot:
                             state_entered = now
                             last_seen_bar = now
                             last_seen_fish = now
+                            lull_real_t = reel_t0 = now
+                            lull_last_ang = None
                             continue
                         first_cycle = False
 
@@ -602,6 +607,8 @@ class FishingBot:
                                 last_seen_bar = now_enter
                                 last_seen_fish = now_enter
                                 last_fish_moved_t = now_enter
+                                lull_real_t = reel_t0 = now_enter
+                                lull_last_ang = None
                                 continue
                         else:
                             confirm_frames = 0
@@ -734,6 +741,22 @@ class FishingBot:
                             0.60, self.config.reel_end_grace_sec + 0.25
                         )
                         should_end = (bar_gone and not fish_still_alive) or bar_gone_hard or fish_gone_long
+                        # [Dexterity] Lullaby: after the catch, warm scenery / the gold catch
+                        # pop-up can pass for the cream bar and a dark scene for the arch, so
+                        # the reel never "ended". Only REAL evidence keeps it going: the fish
+                        # pill actually seen, or the metronome needle actually moving.
+                        if self.config.detector_mode == "lullaby":
+                            ang = det.metronome_angle if det.metronome_active else None
+                            moving = (ang is not None and lull_last_ang is not None
+                                      and abs(ang - lull_last_ang) >= 2.0)
+                            if ang is not None:
+                                lull_last_ang = ang
+                            if (det.fish_detected and det.fish_confidence >= 0.5) or moving:
+                                lull_real_t = now
+                            if now - lull_real_t >= 1.5:
+                                should_end = True
+                        if reel_t0 and now - reel_t0 >= 150.0:
+                            should_end = True      # safety: no reel lasts this long
 
                         if not should_end:
                             # Catch-ending clean release: once BOTH bar & fish vanish for >=0.08s

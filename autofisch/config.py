@@ -76,12 +76,15 @@ class AppConfig:
     low_perf: bool = False
 
     # [Dexterity] ease-of-use / reliability
-    pause_unfocused: bool = True           # pause (and let go of the mouse) while you use another window
+    pause_when_unfocused: bool = False          # pause (and let go of the mouse) while you use another window
     unstick_after: int = 4                 # re-check / re-equip the rod after N casts in a row with no bite (0 = off)
     session_minutes: int = 0               # stop after this many minutes (0 = never)
     timed_item: bool = False               # use a hotbar item (totem, sundial...) every N minutes
     timed_item_key: str = "3"
     timed_item_every_min: float = 15.0
+    expected_bar_width: float = 0.0        # from the rod preset (0 = unknown)
+    lower_graphics: bool = False           # Shift+F10 a few times when starting
+    zoom_in_start: bool = False            # scroll the camera in when starting
 
     # First-run onboarding tutorial popup (shown once until skipped/completed)
     tutorial_seen: bool = False
