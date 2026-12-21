@@ -169,8 +169,8 @@ def get_primary_screen_size() -> Tuple[int, int]:
     )
 
 
-def find_roblox_client_rect() -> Optional[Tuple[int, int, int, int]]:
-    """Find Roblox client area in screen coordinates: (left, top, width, height)."""
+def find_roblox_hwnd():
+    """Handle of the Roblox player window, or None."""
     found_hwnd = None
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -196,6 +196,12 @@ def find_roblox_client_rect() -> Optional[Tuple[int, int, int, int]]:
         return True
 
     user32.EnumWindows(_enum_cb, 0)
+    return found_hwnd
+
+
+def find_roblox_client_rect() -> Optional[Tuple[int, int, int, int]]:
+    """Find Roblox client area in screen coordinates: (left, top, width, height)."""
+    found_hwnd = find_roblox_hwnd()
     if not found_hwnd:
         return None
 
@@ -393,3 +399,62 @@ class HotkeyPoller:
         with self._lock:
             triggered, self._hits = self._hits, []
         return triggered
+
+
+def setup_report():
+    """Checks that decide whether the macro can see the game on this PC.
+    Returns a list of (status, text) with status 'ok', 'warn' or 'bad'."""
+    out = []
+    hwnd = find_roblox_hwnd()
+    if not hwnd:
+        return [("bad", "Roblox isn't open (open Fisch in the Roblox app, not the browser)")]
+    if user32.IsIconic(hwnd):
+        out.append(("bad", "Roblox is minimized - restore it"))
+        return out
+    rect = find_roblox_client_rect()
+    if rect is None:
+        out.append(("bad", "Roblox window is too small to read"))
+        return out
+    x, y, w, h = rect
+    if w < 1100 or h < 620:
+        out.append(("warn", f"Roblox is small ({w}x{h}) - make it bigger, 1280x720 or more works best"))
+    else:
+        out.append(("ok", f"Roblox found: {w}x{h}"))
+    try:
+        dpi = int(user32.GetDpiForWindow(hwnd)) or 96
+        pct = round(dpi * 100 / 96)
+        out.append(("ok", f"Display scale {pct}% (any scale works)"))
+    except Exception:
+        pass
+    try:
+        mon = user32.MonitorFromWindow(hwnd, 2)
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", RECT), ("rcWork", RECT),
+                        ("dwFlags", wintypes.DWORD)]
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+            mw = mi.rcMonitor.right - mi.rcMonitor.left
+            mh = mi.rcMonitor.bottom - mi.rcMonitor.top
+            full = w >= mw - 2 and h >= mh - 2
+            out.append(("ok", "Fullscreen" if full else f"Windowed on a {mw}x{mh} screen"))
+            if x + w <= mi.rcMonitor.left or y + h <= mi.rcMonitor.top:
+                out.append(("warn", "Part of Roblox is off-screen - move it fully onto one screen"))
+    except Exception:
+        pass
+    try:
+        import mss
+        import numpy as np
+        with mss.mss() as sct:
+            img = np.asarray(sct.grab({"left": x, "top": y, "width": w, "height": h}))[:, :, :3]
+        m = float(img.mean())
+        if m < 3:
+            out.append(("bad", "Screen capture is black - turn off HDR, or move Roblox to your main screen"))
+        else:
+            out.append(("ok", "Screen capture works"))
+    except Exception as e:
+        out.append(("bad", f"Screen capture failed: {e}"))
+    out.append(("ok" if is_roblox_foreground() else "warn",
+                "Roblox is focused" if is_roblox_foreground()
+                else "Roblox isn't focused right now (Start focuses it for you)"))
+    return out

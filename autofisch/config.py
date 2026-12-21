@@ -58,7 +58,7 @@ class AppConfig:
     avoid_perfect_catch: bool = False
 
     # Halibut Harpoon Auto-CRIT: shift bar under the golden (!) badge above the track
-    halibut_auto_crit: bool = False
+    halibut_auto_crit: bool = True
 
     # Detector mode: "auto" (FischMacro v6 vision), "pinion", rod profiles, "universal_skin"
     detector_mode: str = "normal_white"
@@ -74,6 +74,14 @@ class AppConfig:
     equip_rod: str = ""                    # rod searched for right now (follows the Rod preset)
     hotbar_slots: int = 9
     low_perf: bool = False
+
+    # [Dexterity] ease-of-use / reliability
+    pause_unfocused: bool = True           # pause (and let go of the mouse) while you use another window
+    unstick_after: int = 4                 # re-check / re-equip the rod after N casts in a row with no bite (0 = off)
+    session_minutes: int = 0               # stop after this many minutes (0 = never)
+    timed_item: bool = False               # use a hotbar item (totem, sundial...) every N minutes
+    timed_item_key: str = "3"
+    timed_item_every_min: float = 15.0
 
     # First-run onboarding tutorial popup (shown once until skipped/completed)
     tutorial_seen: bool = False

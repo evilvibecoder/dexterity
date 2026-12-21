@@ -1,5 +1,5 @@
 """
-Dexterity v1.1  -  Fisch auto fish, by elderclock
+Dexterity v1.2  -  Fisch auto fish, by elderclock
 
 Macro for the Roblox game Fisch. It only reads the screen and sends normal
 mouse / keyboard input; it never touches the game's memory.
@@ -28,7 +28,7 @@ if IS_WIN:
     enable_dpi_awareness()                      # before any window is created
 
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
@@ -43,10 +43,11 @@ from autofisch.win32_utils import (
     key_tap,
     mouse_down,
     mouse_up,
+    setup_report,
 )
 
 APP_NAME = "Dexterity"
-VERSION = "1.1"
+VERSION = "1.2"
 AUTHOR = "elderclock"
 
 BASE_DIR = Path(os.path.dirname(sys.executable if getattr(sys, "frozen", False)
@@ -71,12 +72,19 @@ ROD_PROFILES = {
     "Lullaby (special)": "lullaby",
     "Legacy white-bar detector": "normal_white",
 }
+from autofisch.rodpresets import ROD_PRESETS, PRESET_BY_MODE, is_preset, wait_for_lure
+_legacy = ROD_PROFILES.pop("Legacy white-bar detector")
+for _lab, (_mode, _eq, _lure, _note) in ROD_PRESETS.items():
+    ROD_PROFILES[_lab] = _mode
+ROD_PROFILES["Legacy white-bar detector"] = _legacy
 PROFILE_LABEL = {v: k for k, v in ROD_PROFILES.items()}
 # what auto-equip types into the Equipment Bag search for each preset (editable on Home)
 DEFAULT_EQUIP = {AUTO: "no-life", "pinion": "pinion", "astraeus_serenade": "astraeus",
                  "halibut_harpoon": "halibut", "olympian_godbreaker": "olympian",
                  "masterline": "masterline", "blade_of_glorp": "glorp", "lullaby": "lullaby",
                  "normal_white": ""}
+DEFAULT_EQUIP.update({v[0]: v[1] for v in ROD_PRESETS.values()})
+FISCH_ENGINE_MODES = {AUTO, "pinion"} | {v[0] for v in ROD_PRESETS.values()}
 SPEEDS = {   # cast_hold, recast_delay, post_cast, reel_end_grace
     "Turbo": (0.28, 0.68, 0.08, 0.35),
     "Fast": (0.32, 0.75, 0.08, 0.38),
@@ -353,17 +361,19 @@ class Select(ctk.CTkFrame):
         pop = ctk.CTkFrame(root, width=w, fg_color=C["card"], corner_radius=max(8, C["radius"] - 2),
                            border_width=1, border_color=C["border"])
         inner = pop
-        if len(self.values) > 9:
+        long_list = len(self.values) > 9
+        if len(self.values) > 12:
+            ent = ctk.CTkEntry(pop, placeholder_text="\U0001F50D  Type a rod name...", height=30,
+                               fg_color=C["card2"], border_color=C["border"], text_color=C["text"],
+                               placeholder_text_color=C["muted"], font=F(12))
+            ent.pack(fill="x", padx=8, pady=(8, 2))
+            ent.bind("<KeyRelease>", lambda e: self._fill(ent.get()))
+            self.root_focus = ent
+        if long_list:
             inner = ctk.CTkScrollableFrame(pop, width=w - 30, height=9 * 32, fg_color=C["card"])
             inner.pack(fill="both", expand=True, padx=3, pady=3)
-        for v in self.values:
-            sel = v == self.value
-            ctk.CTkButton(inner, text=("\u2713  " if sel else "     ") + v, anchor="w", height=30,
-                          width=w - (44 if inner is not pop else 12), corner_radius=8,
-                          fg_color=C["sel"] if sel else "transparent",
-                          hover_color=C["card2_h"], text_color=C["text"], font=F(12),
-                          command=lambda v=v: self.choose(v)).pack(fill="x", padx=5, pady=1)
-        ctk.CTkFrame(inner, fg_color="transparent", height=3).pack()
+        self._inner, self._popw, self._pop = inner, w, pop
+        self._fill("")
         pop.update_idletasks()
         x = (self.winfo_rootx() - root.winfo_rootx()) / scale
         y = (self.winfo_rooty() - root.winfo_rooty() + self.winfo_height() + 4) / scale
@@ -376,7 +386,34 @@ class Select(ctk.CTkFrame):
         self.popup = pop
         Select._open = self
         self._bind = root.bind("<ButtonPress-1>", self._outside, add="+")
-        self._bindw = root.bind("<MouseWheel>", lambda e: self.close(), add="+")
+        self._bindw = root.bind("<MouseWheel>", self._wheel, add="+")
+        if len(self.values) > 12:
+            try:
+                self.root_focus.focus_set()
+            except Exception:
+                pass
+
+    def _fill(self, query):
+        inner, w, pop = self._inner, self._popw, self._pop
+        for ch in list(inner.winfo_children()):
+            ch.destroy()
+        ql = query.strip().lower()
+        shown = [v for v in self.values if ql in v.lower()] if ql else self.values
+        for v in shown:
+            sel = v == self.value
+            ctk.CTkButton(inner, text=("\u2713  " if sel else "     ") + v, anchor="w", height=30,
+                          width=w - (44 if inner is not pop else 12), corner_radius=8,
+                          fg_color=C["sel"] if sel else "transparent",
+                          hover_color=C["card2_h"], text_color=C["text"], font=F(12),
+                          command=lambda v=v: self.choose(v)).pack(fill="x", padx=5, pady=1)
+        if not shown:
+            ctk.CTkLabel(inner, text="  no match", text_color=C["muted"], font=F(11)).pack(anchor="w")
+        ctk.CTkFrame(inner, fg_color="transparent", height=3).pack()
+
+    def _wheel(self, ev):
+        if self.popup is not None and str(ev.widget).startswith(str(self.popup)):
+            return                                   # scrolling the list itself
+        self.close()
 
     def _outside(self, ev):
         if self.popup is None:
@@ -470,7 +507,7 @@ class App:
             self.cfg.equip_rod = name
 
     def make_bot(self):
-        if self.cfg.detector_mode in (AUTO, "pinion"):
+        if self.cfg.detector_mode in FISCH_ENGINE_MODES:
             return FischEngine(self.cfg, DEBUG_DIR if self.ui.get("debug") else None)
         return FishingBot(self.cfg)
 
@@ -938,6 +975,17 @@ class App:
         self.header(f, "CHECK")
         self.check_lbl = ctk.CTkLabel(f, text="", text_color=C["text"], font=F(12), anchor="w")
         self.check_lbl.pack(fill="x", padx=14)
+        self.button(f, "Run setup check  (window size, scaling, screen capture)",
+                    self.run_setup_check).pack(fill="x", padx=14, pady=(6, 3))
+        self.report_box = ctk.CTkFrame(f, fg_color="transparent")
+        self.report_box.pack(fill="x", padx=14)
+        self.header(f, "RECOMMENDED GAME SETTINGS")
+        ctk.CTkLabel(f, text=("\u2022 Roblox app (not the browser), any size from 1280x720 up\n"
+                              "\u2022 Fisch menu: Camera Shake off, Performance Mode on\n"
+                              "\u2022 Turn off Higher Brightness / Higher Saturation\n"
+                              "\u2022 HDR off in Windows if the setup check says capture is black\n"
+                              "\u2022 Stand still at the water facing it, rod in slot 1"),
+                     text_color=C["muted"], font=F(11), justify="left").pack(anchor="w", padx=14)
         self.header(f, "TEST")
         for txt, cmd in (("Test cast  (your character should cast)", self.test_cast),
                          ("Test shake  (presses Enter in Roblox)", self.test_shake),
@@ -1032,9 +1080,32 @@ class App:
         self.switch(f, "Keep this window on top", lambda: self.ui["topmost"], self.set_topmost)
         self.switch(f, "Save debug snapshots", lambda: self.ui.get("debug", True), self.set_debug,
                     sub="Saves a few minigame frames to fisch_debug\\v6 to help fix problems")
+        self.header(f, "EASE OF USE")
+        self.switch(f, "Pause when you leave Roblox", lambda: self.cfg.pause_unfocused,
+                    lambda v: setattr(self.cfg, "pause_unfocused", v),
+                    sub="Lets go of the mouse while you use another window; carries on when you click back")
+        self.slider(f, "Re-check the rod after N dry casts", "unstick_after", 0, 10, 10,
+                    lambda v: "off" if int(v) == 0 else f"{int(v)} casts",
+                    sub="No bite that many times in a row: makes sure the rod is still held (re-equips with Auto-equip)")
+        self.slider(f, "Stop after", "session_minutes", 0, 480, 96,
+                    lambda v: "never" if int(v) == 0 else f"{int(v)} min",
+                    sub="Ends the session between fish")
+        self.switch(f, "Use a hotbar item every few minutes", lambda: self.cfg.timed_item,
+                    lambda v: setattr(self.cfg, "timed_item", v),
+                    sub="Totem, sundial, bait crate... - holds it, clicks once, then takes the rod back")
+        self.entry(f, "Item hotbar slot", "timed_item_key", sub="2-9 (slot 1 is the rod)")
+        self.slider(f, "Use it every", "timed_item_every_min", 1, 60, 59, lambda v: f"{int(v)} min")
+        self.header(f, "SETTINGS FILE")
+        r = self.row(f, "Share or back up your settings", "Your webhook URL is never put in the file")
+        ctk.CTkButton(r, text="Import...", width=90, fg_color=C["card2"], hover_color=C["card2_h"],
+                      text_color=C["text"], font=F(12), command=self.import_settings).pack(side="right")
+        ctk.CTkButton(r, text="Export...", width=90, fg_color=C["accent"], hover_color=C["accent_h"],
+                      text_color=C["accent_t"], font=F(12, "bold"),
+                      command=self.export_settings).pack(side="right", padx=(0, 8))
         self.header(f, "SPECIAL RODS")
-        self.switch(f, "Halibut Harpoon auto-CRIT (!)", lambda: self.cfg.halibut_auto_crit,
-                    lambda v: setattr(self.cfg, "halibut_auto_crit", v))
+        self.switch(f, "Halibut Harpoon: chase the (!) harpoons", lambda: self.cfg.halibut_auto_crit,
+                    lambda v: setattr(self.cfg, "halibut_auto_crit", v),
+                    sub="Moves the bar under the (!) marks while keeping the fish inside")
         self.button(f, "Reset special-rod capture box", self.reset_roi).pack(fill="x", padx=14, pady=(6, 14))
 
     def build_log(self, page):
@@ -1116,6 +1187,19 @@ class App:
         if self.bot.is_running:
             self.stop()
         self.cfg.detector_mode = mode
+        if mode == "halibut_harpoon":
+            self.cfg.halibut_auto_crit = True        # chase the (!) harpoon marks by default
+        note = ""
+        if is_preset(mode):
+            _lab, _eq, lure, note = PRESET_BY_MODE[mode]
+            wt = wait_for_lure(lure)
+            if wt:
+                self.cfg.wait_timeout_sec = float(wt)
+                if "wait_timeout_sec" in self.sliders:
+                    sl, val, fmt = self.sliders["wait_timeout_sec"]
+                    sl.set(wt)
+                    val.configure(text=fmt(wt))
+                note = (note + "; " if note else "") + f"bite wait {wt}s"
         self.apply_equip_name(mode, self.equip_name_for(mode))
         if getattr(self, "equip_var", None) is not None:
             self._equip_sync = True
@@ -1123,7 +1207,71 @@ class App:
             self._equip_sync = False
         self.save()
         self.bot = self.make_bot()
-        self.log(f"Rod profile: {label}" + (f"  (auto-equip: {self.cfg.equip_rod})" if self.cfg.equip_rod else ""))
+        self.log(f"Rod profile: {label}" + (f"  ({note})" if note else "")
+                 + (f"  (auto-equip: {self.cfg.equip_rod})" if self.cfg.equip_rod else ""))
+
+    def run_setup_check(self):
+        for ch in list(self.report_box.winfo_children()):
+            ch.destroy()
+        try:
+            rows = setup_report() if IS_WIN else [("warn", "Windows only")]
+        except Exception as e:
+            rows = [("bad", f"Check failed: {e}")]
+        icon = {"ok": ("\u2714", C["green"]), "warn": ("\u26A0", C["amber"]), "bad": ("\u2716", C["red"])}
+        for st, text in rows:
+            ic, col = icon.get(st, icon["warn"])
+            ctk.CTkLabel(self.report_box, text=f"{ic}  {text}", text_color=col, font=F(12),
+                         anchor="w", justify="left", wraplength=600).pack(fill="x")
+        bad = sum(1 for st, _ in rows if st == "bad")
+        self.log("Setup check: " + ("all good" if not bad else f"{bad} problem(s) - see Setup page"))
+
+    def export_settings(self):
+        path = filedialog.asksaveasfilename(parent=self.root, title="Export settings",
+                                            defaultextension=".json", initialfile="dexterity_settings.json",
+                                            filetypes=[("Dexterity settings", "*.json")])
+        if not path:
+            return
+        from dataclasses import asdict
+        ui = {k: v for k, v in self.ui.items()
+              if k in ("theme", "speed", "style", "topmost", "debug", "equip_names", "webhook_every",
+                       "webhook_shot")}
+        data = {"dexterity": VERSION, "engine": asdict(self.cfg), "ui": ui}
+        try:
+            Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
+            self.log(f"Settings exported to {Path(path).name}")
+        except Exception as e:
+            messagebox.showerror("Export failed", str(e), parent=self.root)
+
+    def import_settings(self):
+        path = filedialog.askopenfilename(parent=self.root, title="Import settings",
+                                          filetypes=[("Dexterity settings", "*.json")])
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            eng = data.get("engine", {})
+            valid = AppConfig.__dataclass_fields__.keys()
+            for k, v in eng.items():
+                if k in valid and k not in ("roi", "tutorial_seen"):
+                    cur = getattr(self.cfg, k)
+                    if cur is None or isinstance(v, type(cur)) or (isinstance(cur, float) and isinstance(v, int)):
+                        setattr(self.cfg, k, v)
+            if self.cfg.detector_mode not in PROFILE_LABEL:
+                self.cfg.detector_mode = AUTO
+            for k, v in (data.get("ui") or {}).items():
+                if k == "theme" and v not in THEMES:
+                    continue
+                if k != "webhook_url":
+                    self.ui[k] = v
+        except Exception as e:
+            messagebox.showerror("Import failed", f"That file couldn't be read.\n{e}", parent=self.root)
+            return
+        if self.bot.is_running:
+            self.stop()
+        self.save()
+        self.bot = self.make_bot()
+        self.log(f"Settings imported from {Path(path).name}")
+        self.rebuild()
 
     def set_speed(self, label):
         ch, rd, pc, gr = SPEEDS[label]
@@ -1334,7 +1482,7 @@ class App:
         self.starting = 0
         self.root.attributes("-topmost", False)
         self.started_at = time.time()
-        if self.cfg.auto_equip and self.cfg.detector_mode not in (AUTO, "pinion") and IS_WIN:
+        if self.cfg.auto_equip and self.cfg.detector_mode not in FISCH_ENGINE_MODES and IS_WIN:
             # the special-rod engine has no equip step of its own: do it once, then start
             def equip_then_start():
                 try:

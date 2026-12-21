@@ -41,6 +41,7 @@ from .win32_utils import (
     end_high_res_timer,
     ensure_roblox_cast_ready,
     find_roblox_client_rect,
+    is_roblox_foreground,
     key_tap,
     mouse_down,
     mouse_up,
@@ -264,6 +265,15 @@ class FischEngine:
         cfg = self.config
         pinion = cfg.detector_mode == "pinion"
         vision = PinionVision() if pinion else ReelVision()
+        # second look while reeling: beams / flashes (Seraphic's Divine Judgement, Voyager...)
+        # light up the track and shake the screen, which the strict detector rejects
+        vision_loose = None if pinion else ReelVision(require_dark=False)
+        loose_hits = 0
+        session_t0 = time.perf_counter()
+        had_focus = False
+        paused_t: Optional[float] = None
+        dry_casts = 0
+        item_t = -1e9
         notes = NoteTracker()
         ctrl = ReelController(cfg)
         state = BotState.PREVIEW if preview else BotState.CASTING
@@ -310,6 +320,33 @@ class FischEngine:
                 continue
             rx, ry, rw, rh = rect
 
+            # ------------------------------------------------ pause while you use another window
+            if not preview and getattr(cfg, "pause_unfocused", True):
+                fg = is_roblox_foreground()
+                if fg:
+                    had_focus = True
+                    if paused_t is not None:          # back in Roblox: carry on where we were
+                        gap = now - paused_t
+                        state_t += gap
+                        paused_t = None
+                        if state == BotState.REELING:
+                            last_seen = now
+                elif had_focus:
+                    if paused_t is None:
+                        paused_t = now
+                        self._release_all()
+                        self._mouse_is_down = False
+                    self._set(message="Paused - click back into Roblox to continue", roblox_found=True)
+                    if not self._sleep(0.2):
+                        break
+                    continue
+
+            # ------------------------------------------------ session time limit (between fish)
+            mins = int(getattr(cfg, "session_minutes", 0) or 0)
+            if mins and state == BotState.CASTING and now - session_t0 >= mins * 60:
+                self._set(message=f"Done - {mins} min session finished")
+                break
+
             # ------------------------------------------------ CASTING
             # auto-equip runs ONCE per start: pressing 1 again later would put the rod away
             if state == BotState.CASTING and cfg.auto_equip and not equipped_once:
@@ -318,6 +355,20 @@ class FischEngine:
                 ok = self._ensure_rod(sct, rect, equip_first=True)
                 if not ok:
                     self._set(message="Couldn't confirm the rod is equipped - check the hotbar slot")
+            if state == BotState.CASTING and getattr(cfg, "timed_item", False):
+                every = max(1.0, float(getattr(cfg, "timed_item_every_min", 15.0))) * 60.0
+                if now - item_t >= every:
+                    item_t = now
+                    self._use_timed_item(sct, rect)
+                    if self._stop.is_set():
+                        break
+            ua = int(getattr(cfg, "unstick_after", 0) or 0)
+            if state == BotState.CASTING and ua and dry_casts >= ua:
+                dry_casts = 0
+                self._set(state=state, message="No bites for a while - checking the rod", roblox_found=True)
+                self._ensure_rod(sct, rect, equip_first=bool(cfg.auto_equip))
+                if self._stop.is_set():
+                    break
             if state == BotState.CASTING:
                 self._set(state=state, message="Casting", roblox_found=True,
                           detection=DetectionResult(), progress=None)
@@ -389,6 +440,15 @@ class FischEngine:
                     else:
                         img = self._grab(sct, rx + sx, ry + sy, sw, sh)
                         vr = vision.analyze(img, rw, rh, sx)
+                    if state == BotState.REELING and not vr.present and vision_loose is not None:
+                        # flash / beam / screen shake: full area, relaxed brightness test
+                        img2 = self._grab(sct, rx + sx, ry + sy, sw, sh)
+                        vr2 = vision_loose.analyze(img2, rw, rh, sx)
+                        if vr2.present:
+                            img, vr = img2, vr2
+                            loose_hits += 1
+                            if loose_hits in (1, 40):
+                                self._save_debug(img2, "flash")
             except Exception:
                 if not self._sleep(0.05):
                     break
@@ -436,6 +496,10 @@ class FischEngine:
                     notes = NoteTracker()
                     state, state_t = BotState.REELING, now
                     reel_start = last_seen = now
+                    dry_casts = 0
+                    loose_hits = 0
+                    if vision_loose is not None:
+                        vision_loose.reset()
                     bar_hist.clear()
                     csv_rows = []
                     progress = None
@@ -491,6 +555,7 @@ class FischEngine:
                 if elapsed >= timeout:
                     self._exit_nav()
                     self._set(message="No bite - recasting")
+                    dry_casts += 1
                     state, state_t = BotState.CASTING, now
                     continue
                 self._set(state=state, fps=fps, roblox_found=True, detection=det,
@@ -504,7 +569,10 @@ class FischEngine:
                 if vr.present:
                     last_seen = now
                 gone = now - last_seen
-                if gone >= self.LOST_AFTER or now - reel_start > self.MAX_REEL:
+                lost_after = self.LOST_AFTER
+                if progress is not None and 0.35 <= progress < 0.95:
+                    lost_after = 1.4                  # mid-reel: a flash, not the end
+                if gone >= lost_after or now - reel_start > self.MAX_REEL:
                     self._hold(False)
                     dur = last_seen - reel_start
                     caught = (progress >= 0.5) if progress is not None else (dur >= 1.0)
@@ -706,6 +774,23 @@ class FischEngine:
             if not self._sleep(0.7):
                 return False
         return False
+
+    def _use_timed_item(self, sct, rect) -> None:
+        """Hold the item in the chosen hotbar slot, click to use it, then take the rod again."""
+        key = str(getattr(self.config, "timed_item_key", "3") or "3").strip()[:1]
+        if not key.isdigit() or key in ("0", "1"):
+            return
+        self._set(message=f"Using the item in slot {key}")
+        ensure_roblox_cast_ready(rect)
+        key_tap(ord(key), hold_sec=0.03)
+        if not self._sleep(0.6):
+            return
+        self._hold(True)
+        self._sleep(0.08)
+        self._hold(False)
+        if not self._sleep(2.0):                      # totems play a short animation
+            return
+        self._ensure_rod(sct, rect, equip_first=False)
 
     # ---------------------------------------------------------------- perfect cast
     def _perfect_cast_hold(self, sct, rect) -> Optional[float]:

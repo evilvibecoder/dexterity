@@ -148,7 +148,9 @@ class ReelController:
             err_m = fish_x_m - bar_c_m
 
             hit_now = False
-            if det.metronome_in_zone and det.metronome_zone_id is not None:
+            # Fisch ignores metronome taps in the first ~1.2 s after the hook, so don't spend them
+            warmup = (now - self._reel_start_t) < 1.25
+            if det.metronome_in_zone and det.metronome_zone_id is not None and not warmup:
                 self._metro_outside_since = None
                 if (
                     det.metronome_zone_id != self._metro_hit_zone
