@@ -1,0 +1,132 @@
+"""
+Cast power meter reader for perfect casts (FischMacro / elderclock).
+
+While the mouse is held, Fisch shows a tall thin tube next to the character: a near-black
+outline on both sides, a dark-grey empty part and a white fill that climbs from the bottom
+(green tip at the top). Releasing when the fill is near the top gives "PERFECT!".
+
+The tube is found by its two long, near-black vertical outlines a few pixels apart - that
+shape doesn't depend on the world behind it.
+"""
+
+from __future__ import annotations
+
+from typing import Optional, Tuple
+
+import numpy as np
+
+
+class CastMeter:
+    def __init__(self) -> None:
+        self.box: Optional[Tuple[int, int, int, int]] = None    # x_left, x_right, top, bottom
+
+    @staticmethod
+    def region(client_w: int, client_h: int) -> Tuple[int, int, int, int]:
+        x0, x1 = int(client_w * 0.25), int(client_w * 0.85)
+        y0, y1 = int(client_h * 0.05), int(client_h * 0.90)
+        return x0, y0, x1 - x0, y1 - y0
+
+    def find(self, img: np.ndarray, client_h: int) -> Optional[Tuple[int, int, int, int]]:
+        """Locate the tube in an RGB capture of region(). Returns (xl, xr, top, bottom).
+
+        Per row, the tube reads [near-black outline][brighter, even interior][near-black outline].
+        Counting that pattern over rows finds the tube even on a dark (night) background,
+        because the interior is always much brighter than the outline."""
+        h, w = img.shape[:2]
+        step = 2
+        lum = img[::step].max(axis=2).astype(np.int16)                 # (h/2, w)
+        black = lum <= 35
+        black = black | np.concatenate([black[:, 1:], np.zeros((black.shape[0], 1), bool)], axis=1)
+        gap_lo = max(3, int(client_h * 0.0022))    # tiny when the camera is zoomed out
+        gap_hi = max(gap_lo + 3, int(client_h * 0.030))   # big when the camera is zoomed in
+        best = None
+        for g in range(gap_lo, gap_hi + 1, 2):     # outlines are widened by 1 px, so step 2 is enough
+            if g >= w - 1:
+                break
+            a = black[:, :w - g]
+            b = black[:, g:]
+            s1, s2, s3 = lum[:, g // 3:w - g + g // 3], lum[:, g // 2:w - g + g // 2], \
+                lum[:, (2 * g) // 3:w - g + (2 * g) // 3]
+            lo = np.minimum(np.minimum(s1, s2), s3)
+            hi = np.maximum(np.maximum(s1, s2), s3)
+            pat = a & b & (lo >= 44) & (hi - lo <= 95)          # the fill is shaded left->right
+            cnt = pat.sum(axis=0)
+            x = int(np.argmax(cnt))
+            if best is None or cnt[x] > best[0]:
+                best = (int(cnt[x]), x, g, pat[:, x])
+        if best is None:
+            return None
+        count, x, g, col = best
+        if count * step < client_h * 0.06:
+            return None
+        rows = np.flatnonzero(col)
+        # longest stretch of pattern rows (allow small breaks)
+        runs, s0, prev = [], rows[0], rows[0]
+        for r in rows[1:]:
+            if r - prev > 4:
+                runs.append((s0, prev))
+                s0 = r
+            prev = r
+        runs.append((s0, prev))
+        top, bot = max(runs, key=lambda t: t[1] - t[0])
+        if (bot - top) * step < client_h * 0.06:
+            return None
+        x0, x1 = int(x), int(x + g)
+        top, bot = int(top * step), int(bot * step + step)
+        # The pattern can miss the empty (dark) part of the tube on dark backgrounds.
+        # Extend along the outlines while the inside stays a bit brighter than them.
+        full = img.max(axis=2).astype(np.int16)
+        cm = (x0 + x1) // 2
+
+        def ok(y: int) -> bool:
+            ol = min(full[y, max(0, x0 - 1):x0 + 2].min(), 255)
+            orr = min(full[y, max(0, x1 - 1):x1 + 2].min(), 255)
+            inner = int(np.median(full[y, x0 + 2:x1 - 1])) if x1 - x0 > 4 else 0
+            return ol <= 35 and orr <= 35 and inner >= max(ol, orr) + 10
+
+        limit = int(client_h * 0.30)
+        for direction in (-1, 1):
+            y = top - 1 if direction < 0 else bot
+            miss = 0
+            last_ok = top if direction < 0 else bot - 1
+            while 0 <= y < h and abs(y - (top if direction < 0 else bot)) < limit:
+                if ok(y):
+                    last_ok = y
+                    miss = 0
+                else:
+                    miss += 1
+                    if miss > 3:
+                        break
+                y += direction
+            if direction < 0:
+                top = last_ok
+            else:
+                bot = last_ok + 1
+        self.box = (x0, x1, top, bot)
+        return self.box
+
+    def fill(self, img: np.ndarray) -> Optional[float]:
+        """Fill fraction 0..1 of the tube found by find() (same capture geometry)."""
+        if self.box is None:
+            return None
+        xl, xr, top, bot = self.box
+        if bot - top < 10 or xr - xl < 4:
+            return None
+        inner = img[top:bot, xl + 2:xr - 1].astype(np.int16)
+        if inner.size == 0:
+            return None
+        lum = np.median(inner.min(axis=2), axis=1)                     # per row
+        bright = lum >= 150
+        n = bright.shape[0]
+        # contiguous bright run from the bottom (allow a couple of rows of anti-aliasing)
+        k = 0
+        miss = 0
+        for i in range(n - 1, -1, -1):
+            if bright[i]:
+                k = n - i
+                miss = 0
+            else:
+                miss += 1
+                if miss > 3:
+                    break
+        return k / float(n)

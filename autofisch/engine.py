@@ -1,0 +1,832 @@
+"""
+FischMacro reel engine v6  (elderclock)
+
+Cast -> shake (Enter) -> reel -> recast, driven by the color-agnostic ReelVision.
+The PD reel controller is Hafizhvito's ReelController (MIT); everything else here is new.
+
+Flow fixes over the old engine:
+  * The minigame must be seen in 2 frames in a row before reeling starts (no ghost bars),
+    and the reel only ends after the minigame has been gone for 0.35 s (no early exits).
+  * Instant catches: when the shake prompt was seen and then disappears for a while without
+    any minigame showing up, the rod is ready again -> recast right away instead of waiting
+    for the long timeout.
+  * Swallowed clicks: if the bar keeps moving the wrong way for 0.3 s, the press is re-sent.
+"""
+
+from __future__ import annotations
+
+import csv
+import os
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional, Tuple
+
+import numpy as np
+
+from .config import AppConfig
+from .controller import ReelController
+from .detector import DetectionResult, detect_shake_button
+from .state_machine import BotState, BotTelemetry
+from .vision import ReelVision
+from .castmeter import CastMeter
+from .hotbar import band_region, equipped_slot
+from .pinion import NoteTracker, PinionVision
+from .win32_utils import (
+    NAV_KEY_MAP,
+    VK_OEM_5,
+    VK_RETURN,
+    begin_high_res_timer,
+    end_high_res_timer,
+    ensure_roblox_cast_ready,
+    find_roblox_client_rect,
+    key_tap,
+    mouse_down,
+    mouse_up,
+    move_and_click,
+)
+
+try:
+    import mss
+except Exception:          # pragma: no cover
+    mss = None
+
+
+@dataclass
+class EngineTelemetry(BotTelemetry):
+    progress: Optional[float] = None
+    reel_time: float = 0.0
+    lost: int = 0
+    vision_reason: str = ""
+    notes_caught: int = 0
+    notes_missed: int = 0
+    perfect_casts: int = 0
+    last_cast_fill: Optional[float] = None
+
+
+class FischEngine:
+    """Same public surface as autofisch.state_machine.FishingBot."""
+
+    CONFIRM_FRAMES = 3
+    LOST_AFTER = 0.65           # minigame must be gone this long before the reel counts as over
+    SHAKE_GONE_RECAST = 2.2      # s without a shake prompt after one was seen
+    MAX_REEL = 90.0
+
+    def __init__(self, config: AppConfig, debug_dir: Optional[Path] = None) -> None:
+        self.config = config
+        self.debug_dir = debug_dir
+        self._debug_home = debug_dir
+        self._lock = threading.Lock()
+        self._telemetry = EngineTelemetry(message="Ready")
+        self._thread: Optional[threading.Thread] = None
+        self._stop = threading.Event()
+        self._mouse_is_down = False
+        self._nav_active = False
+        self._debug_saved = 0
+        self._wait_saved = 0
+        self._cast_saved = 0
+
+    # ---------------------------------------------------------------- public API
+    @property
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def get_telemetry(self) -> EngineTelemetry:
+        with self._lock:
+            t = self._telemetry
+            return EngineTelemetry(
+                state=t.state, fps=t.fps, catches=t.catches, holding_mouse=t.holding_mouse,
+                roi_rect=t.roi_rect, roblox_found=t.roblox_found, detection=t.detection,
+                control=t.control, message=t.message, progress=t.progress,
+                reel_time=t.reel_time, lost=t.lost, vision_reason=t.vision_reason,
+                notes_caught=t.notes_caught, notes_missed=t.notes_missed,
+                perfect_casts=t.perfect_casts, last_cast_fill=t.last_cast_fill)
+
+    def _prune_debug(self) -> None:
+        try:
+            if self.debug_dir is not None and self.debug_dir.exists():
+                files = sorted(self.debug_dir.iterdir(), key=lambda p: p.stat().st_mtime)
+                for old in files[:-150]:
+                    old.unlink()
+        except Exception:
+            pass
+
+    def start(self, preview_only: bool = False) -> None:
+        if self.is_running:
+            return
+        self._debug_saved = 0
+        self._wait_saved = 0
+        self._cast_saved = 0
+        self._prune_debug()
+        self._stop.clear()
+        with self._lock:
+            t0 = self._telemetry
+            keep_c, keep_l = t0.catches, t0.lost
+            self._telemetry = EngineTelemetry(catches=keep_c, lost=keep_l, perfect_casts=t0.perfect_casts,
+                                              state=BotState.PREVIEW if preview_only else BotState.CASTING)
+        self._thread = threading.Thread(target=self._run, args=(preview_only,), daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+        self._thread = None
+        self._release_all()
+        with self._lock:
+            self._telemetry.state = BotState.STOPPED
+            self._telemetry.holding_mouse = False
+            self._telemetry.message = "Stopped"
+
+    def reload_detector(self) -> None:      # kept for API compatibility
+        pass
+
+    # ---------------------------------------------------------------- helpers
+    def _set(self, **kw) -> None:
+        with self._lock:
+            for k, v in kw.items():
+                setattr(self._telemetry, k, v)
+
+    def _hold(self, on: bool) -> None:
+        if on and not self._mouse_is_down:
+            mouse_down()
+            self._mouse_is_down = True
+        elif not on and self._mouse_is_down:
+            mouse_up()
+            self._mouse_is_down = False
+
+    def _reclick(self, hold: bool) -> None:
+        """Re-send a press/release that Roblox may have swallowed."""
+        if hold:
+            mouse_up()
+            time.sleep(0.012)
+            mouse_down()
+            self._mouse_is_down = True
+        else:
+            mouse_down()
+            time.sleep(0.010)
+            mouse_up()
+            self._mouse_is_down = False
+
+    def _release_all(self) -> None:
+        try:
+            if self._mouse_is_down:
+                mouse_up()
+        except Exception:
+            pass
+        self._mouse_is_down = False
+        if self._nav_active:
+            try:
+                key_tap(NAV_KEY_MAP.get(self.config.shake_nav_key, VK_OEM_5), hold_sec=0.03)
+            except Exception:
+                pass
+            self._nav_active = False
+
+    def _sleep(self, sec: float) -> bool:
+        return not self._stop.wait(max(0.0, sec))
+
+    @staticmethod
+    def _grab(sct, left: int, top: int, width: int, height: int) -> np.ndarray:
+        raw = sct.grab({"left": left, "top": top, "width": width, "height": height})
+        arr = np.frombuffer(raw.bgra, dtype=np.uint8).reshape((raw.height, raw.width, 4))
+        return np.ascontiguousarray(arr[:, :, 2::-1])
+
+    def _save_debug(self, img: np.ndarray, tag: str) -> None:
+        if self.debug_dir is None or self._debug_saved >= 40:
+            return
+        self._debug_saved += 1
+        path = self.debug_dir / f"{time.strftime('%H%M%S')}_{int(time.time() * 1000) % 1000:03d}_{tag}.png"
+
+        def work():
+            try:
+                from PIL import Image
+                self.debug_dir.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(img).save(path)
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _read_progress(img: np.ndarray, vr, below: float = 1.45) -> Optional[float]:
+        """Fill of the progress bar under the track (0..1), color-agnostic."""
+        try:
+            ty0, ty1 = vr.track_rows
+            tx0, tx1 = vr.track_cols
+            th = ty1 - ty0 + 1
+            y = int(ty1 + 1.38 * th)
+            cx = 0.5 * (tx0 + tx1)
+            half = 0.27 * (tx1 - tx0)
+            x0, x1 = int(cx - half * 0.97), int(cx + half * 0.97)
+            if y >= img.shape[0] or x0 < 0 or x1 >= img.shape[1]:
+                return None
+            y = int(ty1 + below * th)
+            row = np.median(img[max(0, y - 2):y + 3, x0:x1].astype(np.int16), axis=0)
+            lum = row.mean(axis=1)
+            # colour-aware: the right end is always "empty"; filled = clearly different colour
+            n = row.shape[0]
+            k = max(3, n // 25)
+            ref_r = np.median(row[-k:], axis=0)
+            ref_l = np.median(row[:k], axis=0)
+            if float(np.abs(ref_l - ref_r).sum()) >= 60:
+                dist = np.abs(row - ref_r).sum(axis=1)
+                return float((dist >= 60).mean())
+            lo, hi = float(np.percentile(lum, 1)), float(np.percentile(lum, 99))
+            if hi - lo < 40:
+                tint = float(np.median(row.max(axis=1) - row.min(axis=1)))
+                if lo > 150 and tint < 35:          # all white = full
+                    return 1.0
+                if hi < 100 or (tint >= 35 and lo > 120):   # all dark, or all tinted (Pinion empty)
+                    return 0.0
+                return None
+            filled = lum > 0.5 * (lo + hi)
+            return float(filled.mean())
+        except Exception:
+            return None
+
+    # ---------------------------------------------------------------- main loop
+    def _run(self, preview: bool) -> None:
+        if mss is None:
+            self._set(message="mss missing", state=BotState.STOPPED)
+            return
+        begin_high_res_timer()
+        try:
+            with mss.mss() as sct:
+                self._loop(sct, preview)
+        except Exception as e:                       # never leave the mouse held
+            self._set(message=f"Error: {e}")
+        finally:
+            self._release_all()
+            end_high_res_timer()
+            self._set(state=BotState.STOPPED, holding_mouse=False)
+
+    def _loop(self, sct, preview: bool) -> None:
+        cfg = self.config
+        pinion = cfg.detector_mode == "pinion"
+        vision = PinionVision() if pinion else ReelVision()
+        notes = NoteTracker()
+        ctrl = ReelController(cfg)
+        state = BotState.PREVIEW if preview else BotState.CASTING
+        state_t = time.perf_counter()
+        rect: Optional[Tuple[int, int, int, int]] = None
+        rect_t = 0.0
+        confirm = 0
+        last_seen = 0.0
+        reel_start = 0.0
+        last_shake_tap = 0.0
+        shake_check_t = 0.0
+        shake_seen_t: Optional[float] = None
+        shake_last_t = 0.0
+        shake_pts = []
+        confirm_key = None
+        equip_check_t = 0.0
+        need_equip = False
+        equipped_once = False
+        wait_save_t = time.perf_counter()
+        progress = None
+        fps_n, fps_t, fps = 0, time.perf_counter(), 0.0
+        bar_hist = []                 # (t, bar_center) during reel for click watchdog
+        last_reclick = 0.0
+        csv_rows = []
+        note_tick = 0
+        frame_budget = 1.0 / max(30, int(cfg.target_fps or 120))
+        low = bool(getattr(cfg, "low_perf", False))
+        self.debug_dir = None if low else self._debug_home
+        if low:                                   # low-end PCs: 60 fps reel scan, debug off
+            frame_budget = max(frame_budget, 1.0 / 60.0)
+        wait_budget = 1.0 / (24.0 if low else 45.0)   # bite detection needs only ~3 frames
+
+        while not self._stop.is_set():
+            loop_t = time.perf_counter()
+            now = loop_t
+            if rect is None or now - rect_t > 0.5:
+                rect = find_roblox_client_rect()
+                rect_t = now
+            if rect is None:
+                self._release_all()
+                self._set(roblox_found=False, message="Roblox window not found", state=state)
+                if not self._sleep(0.25):
+                    break
+                continue
+            rx, ry, rw, rh = rect
+
+            # ------------------------------------------------ CASTING
+            # auto-equip runs ONCE per start: pressing 1 again later would put the rod away
+            if state == BotState.CASTING and cfg.auto_equip and not equipped_once:
+                equipped_once = True
+                self._set(state=state, message="Equipping rod...", roblox_found=True)
+                ok = self._ensure_rod(sct, rect, equip_first=True)
+                if not ok:
+                    self._set(message="Couldn't confirm the rod is equipped - check the hotbar slot")
+            if state == BotState.CASTING:
+                self._set(state=state, message="Casting", roblox_found=True,
+                          detection=DetectionResult(), progress=None)
+                ensure_roblox_cast_ready(rect)
+                mouse_up()
+                self._mouse_is_down = False
+                if not self._sleep(0.04):
+                    break
+                self._hold(True)
+                self._set(holding_mouse=True)
+                if cfg.perfect_cast:
+                    fill = self._perfect_cast_hold(sct, rect)
+                    self._set(last_cast_fill=fill)
+                    if fill is not None and fill >= 0.85:
+                        with self._lock:
+                            self._telemetry.perfect_casts += 1
+                    if self._stop.is_set():
+                        break
+                elif not self._sleep(cfg.cast_hold_sec):
+                    break
+                self._hold(False)
+                self._set(holding_mouse=False)
+                if not self._sleep(cfg.post_cast_delay_sec):
+                    break
+                vision.reset()
+                state, state_t = BotState.WAITING, time.perf_counter()
+                confirm = 0
+                shake_seen_t, shake_last_t, last_shake_tap = None, 0.0, 0.0
+                shake_pts = []
+                continue
+
+            # ------------------------------------------------ RECAST DELAY
+            if state == BotState.RECAST_DELAY:
+                self._set(state=state, message="Caught! Recasting...")
+                if not self._sleep(cfg.recast_delay_sec):
+                    break
+                state, state_t = BotState.CASTING, time.perf_counter()
+                continue
+
+            # ------------------------------------------------ capture + vision
+            seen_notes = []
+            try:
+                if pinion:
+                    sx, sy, sw, sh = PinionVision.search_region(rw, rh)
+                    if state == BotState.REELING:
+                        band = vision.lock_band(rh, with_notes=False)   # notes are grabbed apart
+                        b0, b1 = band if band is not None else (0, sh)
+                    else:                              # waiting / preview: only the reel area
+                        b0, b1 = PinionVision.bite_band(rh), sh
+                    b1 = min(sh, b1)
+                    img = self._grab(sct, rx + sx, ry + sy + b0, sw, b1 - b0)
+                    vr, seen_notes = vision.analyze(img, rw, rh, sx, row_off=b0)
+                    # notes: a separate, larger grab only every few frames (they fall slowly)
+                    if state == BotState.REELING and vr.present and not low:
+                        note_tick += 1
+                        nb = vision.notes_band(rh) if note_tick % 2 == 0 else None
+                        if nb is not None and b0 > 0:
+                            nimg = self._grab(sct, rx + sx, ry + sy + nb[0], sw, nb[1] - nb[0])
+                            seen_notes = vision.detect_notes(nimg, nb[0], rh)
+                        elif b0 > 0:
+                            seen_notes = None              # no fresh look this frame
+                else:
+                    sx, sy, sw, sh = ReelVision.search_region(rw, rh)
+                    band = vision.lock_band(rh) if state == BotState.REELING else None
+                    if band is not None and band[1] - band[0] < sh:
+                        b0, b1 = band[0], min(sh, band[1])
+                        img = self._grab(sct, rx + sx, ry + sy + b0, sw, b1 - b0)
+                        vr = vision.analyze(img, rw, rh, sx, row_off=b0)
+                    else:
+                        img = self._grab(sct, rx + sx, ry + sy, sw, sh)
+                        vr = vision.analyze(img, rw, rh, sx)
+            except Exception:
+                if not self._sleep(0.05):
+                    break
+                continue
+            det = vr.det
+            fps_n += 1
+            if now - fps_t >= 0.5:
+                fps = fps_n / (now - fps_t)
+                fps_n, fps_t = 0, now
+            if vr.present:
+                p = self._read_progress(img, vr, 1.25 if pinion else 1.45)
+                if p is not None:
+                    progress = p
+
+            # ------------------------------------------------ PREVIEW
+            if state == BotState.PREVIEW:
+                self._set(state=state, fps=fps, roblox_found=True, detection=det,
+                          holding_mouse=False, progress=progress if vr.present else None,
+                          vision_reason=vr.reason,
+                          message="Minigame found" if vr.present else f"Watching ({vr.reason})")
+                self._pace(loop_t, frame_budget)
+                continue
+
+            # ------------------------------------------------ WAITING (shake + bite)
+            if state == BotState.WAITING:
+                # the minigame must be seen in a row, at the same place (no ghosts)
+                if vr.present and (confirm == 0 or (confirm_key is not None and
+                                   abs(vr.track_rows[0] - confirm_key[0]) <= 3 and
+                                   abs(vr.track_cols[0] - confirm_key[1]) <= 4)):
+                    confirm += 1
+                    confirm_key = (vr.track_rows[0], vr.track_cols[0])
+                else:
+                    confirm = 1 if vr.present else 0
+                    confirm_key = (vr.track_rows[0], vr.track_cols[0]) if vr.present else None
+                if now - wait_save_t > 20.0 and self._wait_saved < 8:
+                    wait_save_t = now
+                    self._wait_saved += 1
+                    self._save_debug(img, "wait")
+                if confirm >= self.CONFIRM_FRAMES:
+                    self._exit_nav()
+                    ensure_roblox_cast_ready(rect)
+                    mouse_up()
+                    self._mouse_is_down = False
+                    ctrl.reset()
+                    notes = NoteTracker()
+                    state, state_t = BotState.REELING, now
+                    reel_start = last_seen = now
+                    bar_hist.clear()
+                    csv_rows = []
+                    progress = None
+                    self._save_debug(img, "reelstart")
+                    continue
+
+                elapsed = now - state_t
+                mode = cfg.auto_shake_mode
+                if mode == "enter":
+                    if elapsed >= 0.45 and now - last_shake_tap >= cfg.shake_interval_sec:
+                        key_tap(VK_RETURN, hold_sec=0.018)
+                        last_shake_tap = now
+                elif mode == "navigation":
+                    last_shake_tap = self._nav_step(now, state_t, last_shake_tap)
+                elif mode == "click" and now - last_shake_tap >= max(0.18, cfg.shake_interval_sec):
+                    full = self._grab(sct, rx, ry, rw, rh)
+                    pos = detect_shake_button(full)
+                    if pos is not None:
+                        move_and_click(rx + pos[0], ry + pos[1])
+                        shake_last_t = now
+                        if shake_seen_t is None:
+                            shake_seen_t = now
+                    last_shake_tap = now
+
+                # instant-catch detector: shake prompt seen, then gone, and no minigame
+                if mode in ("enter", "navigation") and now - shake_check_t >= (0.5 if low else 0.3):
+                    shake_check_t = now
+                    try:
+                        full = self._grab(sct, rx, ry, rw, rh)
+                        pos = detect_shake_button(full)
+                        if pos is not None:
+                            shake_pts.append(pos)
+                            xs = [q[0] for q in shake_pts]
+                            ys = [q[1] for q in shake_pts]
+                            # real SHAKE prompts jump around; a look-alike in the scene stays put
+                            spread = max(max(xs) - min(xs), max(ys) - min(ys))
+                            if len(shake_pts) >= 3 and spread >= 0.03 * rw:
+                                shake_last_t = now
+                                if shake_seen_t is None:
+                                    shake_seen_t = now
+                            elif shake_seen_t is not None and spread >= 0.03 * rw:
+                                shake_last_t = now
+                    except Exception:
+                        pass
+                if shake_seen_t is not None and now - shake_last_t >= self.SHAKE_GONE_RECAST \
+                        and not vr.present:
+                    self._exit_nav()
+                    self._set(message="Instant catch / no minigame - recasting")
+                    state, state_t = BotState.RECAST_DELAY, now
+                    continue
+
+                timeout = float(cfg.wait_timeout_sec)
+                if elapsed >= timeout:
+                    self._exit_nav()
+                    self._set(message="No bite - recasting")
+                    state, state_t = BotState.CASTING, now
+                    continue
+                self._set(state=state, fps=fps, roblox_found=True, detection=det,
+                          holding_mouse=False, vision_reason=vr.reason, progress=None,
+                          message=f"Waiting for a bite ({elapsed:.0f}s)")
+                self._pace(loop_t, wait_budget)
+                continue
+
+            # ------------------------------------------------ REELING
+            if state == BotState.REELING:
+                if vr.present:
+                    last_seen = now
+                gone = now - last_seen
+                if gone >= self.LOST_AFTER or now - reel_start > self.MAX_REEL:
+                    self._hold(False)
+                    dur = last_seen - reel_start
+                    caught = (progress >= 0.5) if progress is not None else (dur >= 1.0)
+                    with self._lock:
+                        if dur < 0.6 and not caught:
+                            pass                      # blip, not a real reel
+                        elif caught:
+                            self._telemetry.catches += 1
+                        else:
+                            self._telemetry.lost += 1
+                        catches = self._telemetry.catches
+                    self._write_csv(csv_rows)
+                    self._set(holding_mouse=False, detection=DetectionResult(),
+                              message="Caught!" if caught else "Fish got away")
+                    if cfg.max_catches and catches >= cfg.max_catches:
+                        self._set(message=f"Done - {catches} catches")
+                        break
+                    state, state_t = BotState.RECAST_DELAY, now
+                    vision.reset()
+                    continue
+
+                if vr.present or gone < 0.25:
+                    cdet = det if vr.present else DetectionResult()
+                    if pinion and vr.present and det.bar_center is not None:
+                        if seen_notes is not None:
+                            notes.update(seen_notes, now, (det.bar_left, det.bar_right), det.fish_x)
+                        tgt, _committed = notes.target(det.fish_x, det.bar_center, det.bar_width, now)
+                        cdet = DetectionResult(active=True, fish_detected=True, bar_detected=True,
+                                               fish_x=tgt, bar_left=det.bar_left, bar_right=det.bar_right,
+                                               bar_center=det.bar_center, bar_width=det.bar_width,
+                                               fish_confidence=det.fish_confidence)
+                        self._set(notes_caught=notes.caught, notes_missed=notes.missed)
+                    out = ctrl.update(cdet, now)
+                    hold = bool(out.hold_mouse)
+                    self._hold(hold)
+                    # swallowed-click watchdog
+                    if vr.present and det.bar_center is not None:
+                        bar_hist.append((now, det.bar_center, det.bar_left, det.bar_right))
+                        while bar_hist and now - bar_hist[0][0] > 0.30:
+                            bar_hist.pop(0)
+                        if len(bar_hist) >= 6 and now - last_reclick > 0.45 \
+                                and now - ctrl._last_flip_t > 0.50:
+                            dv = bar_hist[-1][1] - bar_hist[0][1]
+                            at_right = (det.bar_right or 0) >= 0.985
+                            at_left = (det.bar_left or 1) <= 0.015
+                            want_right = hold != getattr(ctrl, "_controls_inverted", False)
+                            if want_right and dv < -0.02 and not at_right:
+                                self._reclick(True)
+                                last_reclick = now
+                            elif (not want_right) and dv > 0.02 and not at_left:
+                                self._reclick(False)
+                                last_reclick = now
+                    if len(csv_rows) < 20000:
+                        csv_rows.append((round(now - reel_start, 4), det.fish_x, det.bar_left,
+                                         det.bar_right, int(self._mouse_is_down), int(vr.present)))
+                else:
+                    # minigame flickered out: keep the last input briefly, then let go
+                    self._hold(False)
+                    if gone > 0.15 and self._debug_saved < 40 and int(gone * 100) % 10 == 0:
+                        self._save_debug(img, "reelmiss")
+
+                self._set(state=state, fps=fps, roblox_found=True, detection=det,
+                          holding_mouse=self._mouse_is_down, progress=progress,
+                          reel_time=now - reel_start, vision_reason=vr.reason,
+                          message="Reeling")
+                self._pace(loop_t, frame_budget)
+                continue
+
+    # ---------------------------------------------------------------- auto equip
+    # Equipment Bag layout (client fractions, measured on the live game)
+    BAG_SEARCH = (0.618, 0.245)       # "Search Rods..." box
+    BAG_FIRST_EQUIP = (0.3145, 0.6525)  # [Equip] on the first rod card
+
+    def _type_text(self, text: str) -> None:
+        for ch in text.lower():
+            if "a" <= ch <= "z":
+                vk = ord(ch.upper())
+            elif "0" <= ch <= "9":
+                vk = ord(ch)
+            elif ch == "-":
+                vk = 0xBD
+            elif ch == " ":
+                vk = 0x20
+            elif ch == "'":
+                vk = 0xDE
+            else:
+                continue
+            key_tap(vk, hold_sec=0.02)
+            time.sleep(0.045)                            # slow enough for Roblox text boxes
+
+    def _bag_patch(self, sct, rect, fx: float, fy: float, fw: float, fh: float):
+        rx, ry, rw, rh = rect
+        w, h = max(8, int(fw * rw)), max(8, int(fh * rh))
+        x, y = int(rx + fx * rw - w / 2), int(ry + fy * rh - h / 2)
+        return self._grab(sct, x, y, w, h).astype(np.int16)
+
+    @staticmethod
+    def _diff(a, b) -> float:
+        if a is None or b is None or a.shape != b.shape:
+            return 0.0
+        return float(np.abs(a - b).mean())
+
+    def _equip_from_bag(self, rect, sct=None) -> bool:
+        """Key 2 opens the Equipment Bag; type the rod into its search, click Equip, close it.
+        Every step is checked on screen; if typing doesn't show up, nothing is equipped
+        (so a wrong rod is never picked) and the bag is closed again."""
+        cfg = self.config
+        name = (getattr(cfg, "equip_rod", "") or "").strip()
+        if not name:
+            name = cfg.equip_name_pinion if cfg.detector_mode == "pinion" else cfg.equip_name_auto
+        name = (name or "").strip()
+        if not name:
+            return False
+        own = sct is None
+        if own:
+            import mss
+            sct = mss.mss()
+        try:
+            rx, ry, rw, rh = rect
+            sx, sy = self.BAG_SEARCH
+            ex, ey = self.BAG_FIRST_EQUIP
+            PANEL = (0.45, 0.45, 0.40, 0.30)               # middle of the rod cards
+            ensure_roblox_cast_ready(rect)
+            closed_ref = self._bag_patch(sct, rect, *PANEL)
+            key_tap(0x32, hold_sec=0.03)                   # 2 = Equipment Bag
+            opened = False
+            for _ in range(12):                            # wait (up to ~2.4 s) for it to appear
+                if not self._sleep(0.2):
+                    return False
+                if self._diff(self._bag_patch(sct, rect, *PANEL), closed_ref) > 12:
+                    opened = True
+                    break
+            if not opened:
+                self._set(message="Equipment Bag didn't open - equip the rod yourself")
+                return False
+            self._sleep(0.4)                               # let the cards finish loading
+            typed = False
+            for attempt in range(3):
+                move_and_click(int(rx + sx * rw), int(ry + sy * rh))
+                if not self._sleep(0.35):
+                    return False
+                for _ in range(30):                        # clear old search text
+                    key_tap(0x08, hold_sec=0.008)
+                    time.sleep(0.01)
+                time.sleep(0.15)
+                before = self._bag_patch(sct, rect, sx, sy, 0.10, 0.03)
+                self._type_text(name)
+                if not self._sleep(0.35):
+                    return False
+                after = self._bag_patch(sct, rect, sx, sy, 0.10, 0.03)
+                if self._diff(after, before) > 2.0:        # the text really landed
+                    typed = True
+                    break
+            key_tap(0x0D, hold_sec=0.02)                   # Enter: leave the search box
+            self._sleep(0.8)                               # results filter in
+            if typed:
+                move_and_click(int(rx + ex * rw), int(ry + ey * rh))
+                self._sleep(0.7)
+            else:
+                self._set(message="Couldn't type into the bag search - rod not changed")
+            open_ref = self._bag_patch(sct, rect, *PANEL)  # what the open bag looks like now
+            for _ in range(3):                             # close the bag and make sure it closed
+                key_tap(0x32, hold_sec=0.03)
+                if not self._sleep(0.7):
+                    return False
+                # closed = the middle of the screen no longer looks like the open bag
+                if self._diff(self._bag_patch(sct, rect, *PANEL), open_ref) > 12:
+                    break
+                key_tap(0x0D, hold_sec=0.02)               # still open: drop text focus, try again
+                time.sleep(0.2)
+            return typed
+        finally:
+            if own:
+                sct.close()
+
+    def _ensure_rod(self, sct, rect, equip_first: bool) -> bool:
+        """Equip the profile's rod from the bag, then make sure slot 1 (the rod) is held.
+        1 is pressed only when the hotbar clearly shows another slot (or nothing) held -
+        never on a guess, because pressing it while the rod is out puts the rod away."""
+        if equip_first:
+            self._equip_from_bag(rect, sct)
+        rx, ry, rw, rh = rect
+        bx, by, bw, bh = band_region(rw, rh)
+        for attempt in range(3):
+            seen = []
+            for _ in range(3):                         # a few looks: UI effects can hide the outline
+                try:
+                    img = self._grab(sct, rx + bx, ry + by, bw, bh)
+                    seen.append(equipped_slot(img, rw, bx, int(getattr(self.config, "hotbar_slots", 9))))
+                except Exception:
+                    seen.append(None)
+                time.sleep(0.05)
+            if 1 in seen:
+                return True
+            if all(v is None for v in seen) and attempt > 0:
+                return True                            # can't tell: leave it alone
+            ensure_roblox_cast_ready(rect)
+            key_tap(0x31, hold_sec=0.03)               # 1 = hold the rod
+            if not self._sleep(0.7):
+                return False
+        return False
+
+    # ---------------------------------------------------------------- perfect cast
+    def _perfect_cast_hold(self, sct, rect) -> Optional[float]:
+        """Mouse is already down. Watch the cast meter and return when it is time to let go.
+        Returns the fill fraction at release (None if the meter was never seen)."""
+        rx, ry, rw, rh = rect
+        mx, my, mw, mh = CastMeter.region(rw, rh)
+        target = float(getattr(self.config, "perfect_cast_target", 0.93))
+        t0 = time.perf_counter()
+        box = None
+        last_find = 0.0
+        hist = []
+        fills = []
+        result = None
+        img = None
+        while not self._stop.is_set():
+            now = time.perf_counter()
+            el = now - t0
+            if el > 2.6:
+                break
+            # meter found but it never starts filling (camera too far out, or a rod
+            # without a power meter): stop waiting and cast normally
+            if box is not None and el > 0.9 and not any(x > 0.02 for x in fills):
+                break
+            try:
+                # (re)find the tube now and then; keep the tallest box (the tube doesn't move)
+                good = box is not None and (box[3] - box[2]) >= 0.14 * rh
+                if box is None or (not good and now - last_find > 0.25 and el < 1.0):
+                    last_find = now
+                    img = self._grab(sct, rx + mx, ry + my, mw, mh)
+                    m = CastMeter()
+                    b = m.find(img, rh)
+                    if b is not None and (box is None or (b[3] - b[2]) > (box[3] - box[2]) + 2):
+                        box = b
+                    if box is None:
+                        if el > 1.0:
+                            break                       # no meter: just cast
+                        continue
+                xl, xr, top, bot = box
+                pad = 6
+                strip = self._grab(sct, rx + mx + xl - pad, ry + my + top, xr - xl + 2 * pad, bot - top)
+                m2 = CastMeter()
+                m2.box = (pad, pad + xr - xl, 0, bot - top)
+                f = m2.fill(strip)
+            except Exception:
+                break
+            if f is None:
+                continue
+            fills.append(round(f, 3))
+            hist.append((now, f))
+            hist = hist[-6:]
+            if len(hist) >= 2 and f < hist[-2][1] - 0.25:
+                hist = hist[-1:]                        # meter wrapped: wait for the next climb
+                continue
+            v = 0.0
+            if len(hist) >= 3:
+                (ta, fa), (tb, fb) = hist[-3], hist[-1]
+                if 0.004 < tb - ta < 0.12:
+                    v = min(2.5, max(0.0, (fb - fa) / (tb - ta)))
+            if f + v * 0.04 >= target or f >= 0.985:
+                result = f
+                break
+        if result is None and hist:
+            result = hist[-1][1]
+        self._log_cast(box, result, fills, img if box is None else None)
+        return result
+
+    def _log_cast(self, box, result, fills, img) -> None:
+        if self.debug_dir is None:
+            return
+        try:
+            self.debug_dir.mkdir(parents=True, exist_ok=True)
+            log = self.debug_dir / "casts.csv"
+            if log.exists() and log.stat().st_size > 200_000:      # keep the log small
+                log.write_text("".join(log.read_text(errors="ignore").splitlines(True)[-300:]))
+            with open(log, "a", newline="") as f:
+                f.write(f"{time.strftime('%H:%M:%S')},{box},{result},{' '.join(map(str, fills[-40:]))}\n")
+            if img is not None and self._cast_saved < 6:
+                self._cast_saved += 1
+                self._save_debug(img, "castmiss")
+        except Exception:
+            pass
+
+    # ---------------------------------------------------------------- misc
+    def _pace(self, loop_t: float, budget: float) -> None:
+        left = budget - (time.perf_counter() - loop_t)
+        if left > 0.0005:
+            time.sleep(left)
+
+    def _exit_nav(self) -> None:
+        if self._nav_active:
+            key_tap(NAV_KEY_MAP.get(self.config.shake_nav_key, VK_OEM_5), hold_sec=0.03)
+            self._nav_active = False
+
+    def _nav_step(self, now: float, state_t: float, last: float) -> float:
+        nav_vk = NAV_KEY_MAP.get(self.config.shake_nav_key, VK_OEM_5)
+        if not self._nav_active:
+            if now - state_t >= 0.45:
+                key_tap(nav_vk, hold_sec=0.03)
+                self._nav_active = True
+                return now
+            return last
+        if now - last >= self.config.shake_interval_sec:
+            key_tap(VK_RETURN, hold_sec=0.018)
+            return now
+        return last
+
+    def _write_csv(self, rows) -> None:
+        if self.debug_dir is None or not rows:
+            return
+        try:
+            self.debug_dir.mkdir(parents=True, exist_ok=True)
+            files = sorted(self.debug_dir.glob("*_reel.csv"))
+            for old in files[:-40]:
+                try:
+                    old.unlink()
+                except Exception:
+                    pass
+            with open(self.debug_dir / f"{time.strftime('%H%M%S')}_reel.csv", "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["t", "fish", "bar_l", "bar_r", "hold", "seen"])
+                w.writerows(rows)
+        except Exception:
+            pass

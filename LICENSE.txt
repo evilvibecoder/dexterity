@@ -1,0 +1,38 @@
+Dexterity
+Copyright (c) 2026 elderclock. All rights reserved.
+
+This software, including its source code, compiled program (Dexterity.exe), user
+interface, themes and images, is the property of elderclock, except for the
+third-party parts listed below.
+
+You MAY:
+  - Download and run the official Dexterity.exe for your own personal use.
+
+You may NOT, without written permission from elderclock:
+  - Copy, modify, merge, publish or redistribute the source code, in whole or in part.
+  - Re-upload, re-share, resell or re-brand Dexterity or any changed version of it.
+  - Remove or change this notice or the credits.
+  - Use any part of the source code in another project.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR ITS USE.
+
+-------------------------------------------------------------------------------------
+Third-party code (NOT covered by the restrictions above)
+-------------------------------------------------------------------------------------
+The following files are based on Auto-Fishing-Beta by Hafizhvito
+(github.com/Hafizhvito/Auto-Fishing-Beta) and stay under the MIT License. See
+LICENSE-autofisch.txt:
+
+  autofisch/__init__.py
+  autofisch/config.py
+  autofisch/controller.py
+  autofisch/detector.py
+  autofisch/state_machine.py
+  autofisch/win32_utils.py
+
+Changes made to those files by elderclock are also provided under the MIT License.
+All other files are covered by the "All rights reserved" terms above.

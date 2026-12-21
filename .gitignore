@@ -1,0 +1,11 @@
+# personal / generated files - never commit or share these
+fischmacro_settings.json
+fischmacro_ui.json
+fisch_config.json
+fisch_debug/
+theme_images/
+build/
+dist/
+*.spec
+__pycache__/
+*.exe
