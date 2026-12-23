@@ -485,22 +485,26 @@ def _key_event(vk_code: int, up: bool) -> None:
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 
-def lower_roblox_graphics(steps: int = 10) -> None:
+def lower_roblox_graphics(steps: int = 10, stopped=lambda: False) -> None:
     """Shift+F10 lowers Roblox's graphics quality one step (manual graphics mode)."""
     VK_SHIFT, VK_F10 = 0x10, 0x79
     _key_event(VK_SHIFT, False)
     time.sleep(0.03)
     try:
         for _ in range(steps):
+            if stopped():
+                break
             key_tap(VK_F10, hold_sec=0.02)
             time.sleep(0.05)
     finally:
         _key_event(VK_SHIFT, True)
 
 
-def zoom_camera_in(back_out: int = 2) -> None:
+def zoom_camera_in(back_out: int = 2, stopped=lambda: False) -> None:
     """Zoom all the way in (first person stops at the limit), then a few notches back out."""
     for _ in range(25):
+        if stopped():
+            return
         mouse_wheel(1)
         time.sleep(0.02)
     time.sleep(0.15)
