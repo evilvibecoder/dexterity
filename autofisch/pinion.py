@@ -95,7 +95,30 @@ class PinionVision:
             best = self._rows_by_edges(lum, lo_h, hi_h)   # glowing scene (Resonance etc.)
             if best is None:
                 return None
+        elif best[1] - best[0] + 1 > 1.1 * TRACK_H * client_h:
+            best = self._trim_glow(lum, best, client_h)
         return best[0] + max(0, y_from), best[1] + max(0, y_from)
+
+    @staticmethod
+    def _trim_glow(lum, best, client_h):
+        """Too tall: the track's glow on a bright scene (snow, sand) was counted as track.
+        Keep the part between the two sharpest steps that are one track height apart."""
+        y0, y1 = best[0], best[1]
+        lo, hi = max(0, y0 - 3), min(lum.shape[0], y1 + 4)
+        m = np.percentile(lum[lo:hi], 20, axis=1) / 3.0        # ignores the bar and the marker
+        d = np.zeros(m.size)
+        d[1:-1] = m[2:] - m[:-2]
+        want = TRACK_H * client_h
+        top = None
+        for h in range(int(round(0.92 * want)), int(round(1.08 * want)) + 1):
+            if m.size - h <= 1:
+                break
+            up, dn = d[1:m.size - h], -d[h:m.size - 1]
+            sc = np.where(np.minimum(up, dn) >= 8, up + dn, 0)
+            t = int(sc.argmax())
+            if sc[t] > 0 and (top is None or sc[t] > top[0]):
+                top = (sc[t], t + 1, t + h)
+        return best if top is None else (lo + top[1], lo + top[2])
 
     @staticmethod
     def _rows_by_edges(lum, lo_h, hi_h):

@@ -86,6 +86,21 @@ def test_glow_background():
     assert near(scan([(.2, .3), (.8, .15)], glow=(150, 130, 185)), [(.2, .3), (.8, .15)])
 
 
+def test_track_glow_on_bright_snow():
+    """Seen live: the track's glow lit up the snow around it, the track looked too tall and the marker was missed."""
+    for W, H in RES:
+        for k in (.004, .006, .0085):                       # how far the glow counts as track
+            for fish, bl, br in ((.69, .02, .31), (.2, .5, .8), (.5, .4, .65)):
+                im, t0, t1 = render(W, H, fish, bl, br, bg=(112, 110, 114), noise=0)
+                g = max(1, round(k * H))
+                for rows in (slice(t0 - g, t0), slice(t1 + 1, t1 + 1 + g)):
+                    dim = im[rows].astype(int).sum(axis=2) < 389
+                    im[rows][dim] = (130, 126, 133)
+                v, r, n = look(im, W, H)
+                assert r.present, (W, H, k, fish, r.reason, r.track_rows)
+                assert abs(r.det.fish_x - fish) < .01 and abs(r.det.bar_left - bl) < .02 and abs(r.det.bar_right - br) < .02, (W, H, k, r.det)
+
+
 def test_two_notes_partly_above_each_other():
     for pair in ([(.3, .4), (.34, .1)], [(.3, .4), (.3, .1)]):
         n = scan(pair)
