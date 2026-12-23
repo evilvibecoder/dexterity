@@ -285,7 +285,7 @@ def load_engine_config():
         cfg.detector_mode = AUTO
     if cfg.detector_mode not in PROFILE_LABEL:
         cfg.detector_mode = AUTO
-    cfg.save(SETTINGS)
+    cfg._save_quietly(SETTINGS)
     return cfg
 
 
@@ -1208,17 +1208,22 @@ class App:
             self.cfg.halibut_auto_crit = True        # chase the (!) harpoon marks by default
         note = ""
         self.cfg.expected_bar_width = 0.0
+        pre = self.ui.pop("preset_wait", None)       # [the preset's wait, the player's own wait]
+        if pre and self.cfg.wait_timeout_sec == pre[0]:
+            self.cfg.wait_timeout_sec = float(pre[1])
+        own_wait = self.cfg.wait_timeout_sec
         if is_preset(mode):
             _lab, _eq, lure, ctl, note = PRESET_BY_MODE[mode]
             self.cfg.expected_bar_width = bar_width_for(ctl)
             wt = wait_for_lure(lure)
             if wt:
                 self.cfg.wait_timeout_sec = float(wt)
-                if "wait_timeout_sec" in self.sliders:
-                    sl, val, fmt = self.sliders["wait_timeout_sec"]
-                    sl.set(wt)
-                    val.configure(text=fmt(wt))
+                self.ui["preset_wait"] = [float(wt), own_wait]
                 note = (note + "; " if note else "") + f"bite wait {wt}s"
+        if "wait_timeout_sec" in self.sliders:
+            sl, val, fmt = self.sliders["wait_timeout_sec"]
+            sl.set(self.cfg.wait_timeout_sec)
+            val.configure(text=fmt(self.cfg.wait_timeout_sec))
         self.apply_equip_name(mode, self.equip_name_for(mode))
         if getattr(self, "equip_var", None) is not None:
             self._equip_sync = True
@@ -1593,7 +1598,7 @@ class App:
 
     # ----------------------------------------------------------------- run control
     def toggle(self):
-        if self.bot.is_running or self.starting:
+        if self.bot.is_running or self.starting or getattr(self, "_equip_pending", False):
             self.stop()
         else:
             self.start()
@@ -1623,12 +1628,12 @@ class App:
         self.started_at = time.time()
         if self.cfg.auto_equip and self.cfg.detector_mode not in FISCH_ENGINE_MODES and IS_WIN:
             # the special-rod engine has no equip step of its own: do it once, then start
+            eng = self._equip_eng = FischEngine(self.cfg, None)
             def equip_then_start():
                 try:
                     rect = find_roblox_client_rect()
                     if rect:
                         import mss
-                        eng = FischEngine(self.cfg, None)
                         with mss.mss() as sct:
                             eng._equip_from_bag(rect, sct)
                             time.sleep(0.4)
@@ -1639,7 +1644,7 @@ class App:
                     self.root.after(0, lambda: self.log(f"Auto-equip failed: {msg}"))
 
                 def go():
-                    if self._equip_pending:            # not cancelled with F7 meanwhile
+                    if self._equip_pending and self._equip_eng is eng:     # not cancelled with F7 meanwhile
                         self._equip_pending = False
                         self.bot.start(preview_only=False)
                         self.log("Started.")
@@ -1665,6 +1670,8 @@ class App:
     def stop(self):
         self.starting = 0
         self._equip_pending = False
+        if getattr(self, "_equip_eng", None) is not None:
+            self._equip_eng._stop.set()              # F7 also stops an equip that is still clicking
         if self.bot.is_running:
             was_fishing = not self.preview
             self.bot.stop()

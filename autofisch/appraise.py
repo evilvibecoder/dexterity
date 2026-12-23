@@ -18,7 +18,7 @@ from typing import Callable, Optional, Tuple
 
 import numpy as np
 
-from .win32_utils import ensure_roblox_cast_ready, find_roblox_client_rect, move_and_click
+from .win32_utils import ensure_roblox_cast_ready, find_roblox_client_rect, is_roblox_foreground, move_and_click
 
 try:
     import mss
@@ -77,18 +77,25 @@ class AutoAppraiser:
         self._stop.set()
 
     def _finish(self, why: str) -> None:
-        self.log(f"Auto appraise: {why} ({self.done} appraised)")
-        if self.on_done:
-            self.on_done(why)
+        try:
+            self.log(f"Auto appraise: {why} ({self.done} appraised)")
+        finally:
+            if self.on_done:
+                self.on_done(why)
 
     def _run(self) -> None:
+        try:
+            why = self._work()
+        except Exception as e:                     # never die silently: the Start button must come back
+            why = f"error: {e}"
+        self._finish(why)
+
+    def _work(self) -> str:
         if mss is None:
-            self._finish("screen capture missing")
-            return
+            return "screen capture missing"
         rect = find_roblox_client_rect()
         if rect is None:
-            self._finish("Roblox not found")
-            return
+            return "Roblox not found"
         ensure_roblox_cast_ready(rect)
         time.sleep(0.2)
         with mss.mss() as sct:
@@ -96,8 +103,11 @@ class AutoAppraiser:
             while not self._stop.is_set() and self.done < self.count:
                 rect = find_roblox_client_rect()
                 if rect is None:
-                    self._finish("Roblox closed")
-                    return
+                    return "Roblox closed"
+                if not is_roblox_foreground():         # another window is in front: don't click on it
+                    if self._stop.wait(0.3):
+                        break
+                    continue
                 move_and_click(*to_screen(rect, self.appraise_pt))
                 if self._stop.wait(0.45):
                     break
@@ -110,6 +120,5 @@ class AutoAppraiser:
                     now = grab_patch(sct, rect, self.watch_pt)
                     d = patch_diff(base, now)
                     if d >= 18.0:
-                        self._finish("the watch spot changed - check your fish!")
-                        return
-        self._finish("stopped" if self._stop.is_set() else "done")
+                        return "the watch spot changed - check your fish!"
+        return "stopped" if self._stop.is_set() else "done"

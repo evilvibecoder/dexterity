@@ -32,7 +32,7 @@ ROD_PRESETS: Dict[str, RodPreset] = {
     "Heaven's Rod": ("rod:heavens", "heaven", 30, 0.20, "slow lure: waits longer for bites"),
     "Rod of the Eternal King": ("rod:eternal_king", "eternal king", 50, 0.175, ""),
     "No-Life Rod": ("rod:no_life", "no-life", 90, 0.23, "stuns the fish now and then"),
-    "Poseidon Rod": ("rod:poseidon", "poseidon", 50, 0.20, ""),
+    "Poseidon Rod": ("rod:poseidon", "poseidon rod", 50, 0.20, ""),
     "Zeus Rod": ("rod:zeus", "zeus", 70, 0.05, "narrow bar"),
     "Kraken Rod": ("rod:kraken", "kraken", 60, 0.20, ""),
     "Rod of the Depths": ("rod:depths", "depths", 65, 0.15, ""),

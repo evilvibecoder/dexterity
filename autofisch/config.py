@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
@@ -101,25 +102,43 @@ class AppConfig:
     def save(self, path: Optional[Path] = None) -> None:
         target = path or CONFIG_PATH
         data = asdict(self)
-        target.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        tmp = target.with_name(target.name + ".tmp")          # a crash mid-write can't ruin the settings
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        os.replace(tmp, target)
+
+    def _save_quietly(self, target: Path) -> None:
+        try:
+            self.save(target)
+        except OSError:                                       # read-only file/folder: run without saving
+            pass
+
+    @staticmethod
+    def _typed(cls, raw: dict) -> dict:
+        """Known keys whose value has the right type (whole floats count as ints)."""
+        out, ref = {}, cls()
+        for k, v in raw.items():
+            if k not in cls.__dataclass_fields__ or k == "roi":
+                continue
+            want = type(getattr(ref, k))
+            if want in (int, float) and type(v) in (int, float) and abs(v) < 1e12:
+                out[k] = want(v)
+            elif type(v) is want and want not in (int, float):
+                out[k] = v
+        return out
 
     @classmethod
     def load(cls, path: Optional[Path] = None) -> "AppConfig":
         target = path or CONFIG_PATH
         if not target.exists():
             cfg = cls()
-            cfg.save(target)
+            cfg._save_quietly(target)
             return cfg
         try:
             raw = json.loads(target.read_text(encoding="utf-8"))
             roi_data = raw.pop("roi", None)
-            valid_keys = cls.__dataclass_fields__.keys()
-            filtered = {k: v for k, v in raw.items() if k in valid_keys}
+            filtered = cls._typed(cls, raw)
             if isinstance(roi_data, dict):
-                roi_valid = RoiConfig.__dataclass_fields__.keys()
-                filtered["roi"] = RoiConfig(
-                    **{k: v for k, v in roi_data.items() if k in roi_valid}
-                )
+                filtered["roi"] = RoiConfig(**cls._typed(RoiConfig, roi_data))
             cfg = cls(**filtered)
             # Auto-upgrade legacy Turbo/Fast configs that clipped Fisch's post-catch cooldown or bite wait
             if cfg.speed_preset == "turbo" and (
@@ -135,7 +154,7 @@ class AppConfig:
                 cfg.wait_timeout_sec = 3.6
                 cfg.post_cast_delay_sec = 0.08
                 cfg.reel_end_grace_sec = 0.35
-                cfg.save(target)
+                cfg._save_quietly(target)
             elif cfg.speed_preset == "fast" and (
                 (abs(cfg.cast_hold_sec - 0.22) < 0.01 and abs(cfg.recast_delay_sec - 0.58) < 0.01)
                 or (
@@ -149,9 +168,13 @@ class AppConfig:
                 cfg.wait_timeout_sec = 4.2
                 cfg.post_cast_delay_sec = 0.08
                 cfg.reel_end_grace_sec = 0.38
-                cfg.save(target)
+                cfg._save_quietly(target)
             return cfg
         except Exception:
+            try:                                             # keep the unreadable file for the player
+                target.with_name(target.name + ".bad").write_bytes(target.read_bytes())
+            except OSError:
+                pass
             cfg = cls()
-            cfg.save(target)
+            cfg._save_quietly(target)
             return cfg

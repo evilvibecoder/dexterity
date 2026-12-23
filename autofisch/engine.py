@@ -19,6 +19,7 @@ import csv
 import os
 import threading
 import time
+import unicodedata
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -810,7 +811,10 @@ class FischEngine:
     BAG_FIRST_EQUIP = (0.3145, 0.6525)  # [Equip] on the first rod card
 
     def _type_text(self, text: str) -> None:
-        for ch in text.lower():
+        text = text.replace("\u2019", "'").replace("\u2018", "'").replace("\u2013", "-").replace("\u2014", "-")
+        for ch in unicodedata.normalize("NFKD", text).lower():       # e with accent -> e
+            if self._stop.is_set():
+                return
             if "a" <= ch <= "z":
                 vk = ord(ch.upper())
             elif "0" <= ch <= "9":
@@ -821,6 +825,10 @@ class FischEngine:
                 vk = 0x20
             elif ch == "'":
                 vk = 0xDE
+            elif ch == ".":
+                vk = 0xBE
+            elif ch == ",":
+                vk = 0xBC
             else:
                 continue
             key_tap(vk, hold_sec=0.02)
@@ -844,7 +852,7 @@ class FischEngine:
         (so a wrong rod is never picked) and the bag is closed again."""
         cfg = self.config
         name = (getattr(cfg, "equip_rod", "") or "").strip()
-        if not name:
+        if not name and cfg.detector_mode in ("auto", "pinion"):   # other presets: blank = don't equip
             name = cfg.equip_name_pinion if cfg.detector_mode == "pinion" else cfg.equip_name_auto
         name = (name or "").strip()
         if not name:
@@ -871,13 +879,16 @@ class FischEngine:
             if not opened:
                 self._set(message="Equipment Bag didn't open - equip the rod yourself")
                 return False
-            self._sleep(0.4)                               # let the cards finish loading
+            if not self._sleep(0.4):                       # let the cards finish loading
+                return False
             typed = False
             for attempt in range(3):
                 move_and_click(int(rx + sx * rw), int(ry + sy * rh))
                 if not self._sleep(0.35):
                     return False
                 for _ in range(30):                        # clear old search text
+                    if self._stop.is_set():
+                        return False
                     key_tap(0x08, hold_sec=0.008)
                     time.sleep(0.01)
                 time.sleep(0.15)
@@ -890,10 +901,12 @@ class FischEngine:
                     typed = True
                     break
             key_tap(0x0D, hold_sec=0.02)                   # Enter: leave the search box
-            self._sleep(0.8)                               # results filter in
+            if not self._sleep(0.8):                       # results filter in
+                return False
             if typed:
                 move_and_click(int(rx + ex * rw), int(ry + ey * rh))
-                self._sleep(0.7)
+                if not self._sleep(0.7):
+                    return False
             else:
                 self._set(message="Couldn't type into the bag search - rod not changed")
             open_ref = self._bag_patch(sct, rect, *PANEL)  # what the open bag looks like now
@@ -911,16 +924,31 @@ class FischEngine:
             if own:
                 sct.close()
 
+    @staticmethod
+    def _slot1_went_dark(before, after, client_w: int, region_x: int) -> bool:
+        h = before.shape[0]
+        s = h * 0.355                                  # slot size: 68 px of a 1369 px tall window
+        cx = client_w / 2.0 - region_x
+        x0, x1 = max(0, int(cx - 4.7 * s)), int(cx - 3.3 * s)
+        a, b = (i[int(h - 1.1 * s):, x0:x1].min(axis=2).astype(np.int16) for i in (before, after))
+        fell, rose = int((a - b > 100).sum()), int((b - a > 100).sum())
+        return fell >= 1.5 * s and fell > 2 * rose
+
     def _ensure_rod(self, sct, rect, equip_first: bool) -> bool:
         """Equip the profile's rod from the bag, then make sure slot 1 (the rod) is held.
         1 is pressed only when the hotbar clearly shows another slot (or nothing) held -
         never on a guess, because pressing it while the rod is out puts the rod away."""
         if equip_first:
             self._equip_from_bag(rect, sct)
+            if self._stop.is_set():
+                return False
         rx, ry, rw, rh = rect
         bx, by, bw, bh = band_region(rw, rh)
+        img = before = None
         for attempt in range(3):
             seen = []
+            if self._stop.is_set():
+                return False
             for _ in range(3):                         # a few looks: UI effects can hide the outline
                 try:
                     img = self._grab(sct, rx + bx, ry + by, bw, bh)
@@ -931,7 +959,16 @@ class FischEngine:
             if 1 in seen:
                 return True
             if all(v is None for v in seen) and attempt > 0:
-                return True                            # can't tell: leave it alone
+                # can't tell. If slot 1's bright outline went dark after our press, the rod was
+                # already out and we just put it away: take it out again. Otherwise leave it alone.
+                try:
+                    if self._slot1_went_dark(before, img, rw, bx):
+                        key_tap(0x31, hold_sec=0.03)
+                        return self._sleep(0.7)
+                except Exception:
+                    pass
+                return True
+            before = img
             ensure_roblox_cast_ready(rect)
             key_tap(0x31, hold_sec=0.03)               # 1 = hold the rod
             if not self._sleep(0.7):

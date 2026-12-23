@@ -378,6 +378,8 @@ class HotkeyPoller:
 
     def __init__(self, vk_codes: Tuple[int, ...]) -> None:
         import threading
+        for vk in vk_codes:
+            user32.GetAsyncKeyState(vk)            # forget presses from before the app was opened
         self._prev = {vk: False for vk in vk_codes}
         self._hits: list[int] = []
         self._lock = threading.Lock()
@@ -438,7 +440,8 @@ def setup_report():
             mh = mi.rcMonitor.bottom - mi.rcMonitor.top
             full = w >= mw - 2 and h >= mh - 2
             out.append(("ok", "Fullscreen" if full else f"Windowed on a {mw}x{mh} screen"))
-            if x + w <= mi.rcMonitor.left or y + h <= mi.rcMonitor.top:
+            m = mi.rcMonitor                          # 16 px slack: maximized windows overhang a little
+            if x < m.left - 16 or y < m.top - 16 or x + w > m.right + 16 or y + h > m.bottom + 16:
                 out.append(("warn", "Part of Roblox is off-screen - move it fully onto one screen"))
     except Exception:
         pass

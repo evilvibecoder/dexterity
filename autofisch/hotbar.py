@@ -14,7 +14,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-BAND_Y0, BAND_Y1 = 0.86, 0.998          # bottom band (client height fractions)
+BAND_Y0, BAND_Y1 = 0.86, 1.0            # bottom band; to the last row: the slot ends ~3 px above it
 
 
 def band_region(client_w: int, client_h: int) -> Tuple[int, int, int, int]:
@@ -32,7 +32,7 @@ def find_outline(img: np.ndarray, client_w: int) -> Optional[Tuple[int, int, int
     cols = np.flatnonzero(col >= min_h)
     if cols.size < 2:
         return None
-    lo, hi = int(client_w * 0.015), int(client_w * 0.06)
+    lo, hi = min(int(client_w * 0.015), int(h * 0.2)), int(client_w * 0.06)     # h: ultrawide screens
     best = None
     # group adjacent white columns into thin vertical lines
     lines = []
