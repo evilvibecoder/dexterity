@@ -331,5 +331,41 @@ class RealCaptures(unittest.TestCase):
             self.assertAlmostEqual(got, best / 549., delta=.03, msg=n)
 
 
+class Shake(unittest.TestCase):
+    """The SHAKE button, among other white text; also low, far to the side and see-through."""
+    @staticmethod
+    def frame(w, h, at=None, seed=0):
+        from PIL import Image, ImageDraw, ImageFont
+        im = Image.fromarray(np.clip(scene("tex", w, h, seed), 0, 255).astype(np.uint8))
+        d = ImageDraw.Draw(im, "RGBA")
+        font = lambda k: ImageFont.load_default(max(8, int(k * h)))
+        for i in range(8):                                     # quest list
+            d.text((.02 * w, (.35 + .03 * i) * h), "Satisfy Lumeris in the Coral Cave again", (255,) * 3, font(.018))
+        d.rectangle((.05 * w, .08 * h, .4 * w, .3 * h), (10, 13, 20, 255))      # a dark window on top
+        d.text((.34 * w, .16 * h), "0:00:00", (255,) * 3, font(.03))
+        d.text((.5 * w, .9 * h), "You just caught a Cod", (255,) * 3, font(.03), anchor="mm")
+        if at:
+            x, y, r = at[0] * w, at[1] * h, .058 * h
+            d.ellipse((x - r, y - r, x + r, y + r), (0, 0, 0, 165), (110, 200, 255, 255), max(2, int(.006 * h)))
+            r = .049 * h
+            d.ellipse((x - r, y - r, x + r, y + r), None, (190, 190, 190, 255), 1)
+            d.text((x, y), "SHAKE", (255,) * 3, font(.0243), anchor="mm")
+        return np.asarray(im)
+
+    def test_found_everywhere(self):
+        from autofisch.detector import detect_shake_button
+        for w, h in ((2560, 1369), (1920, 1009), (1280, 720)):
+            for x, y in ((.78, .81), (.21, .64), (.47, .54), (.6, .2), (.88, .5)):
+                got = detect_shake_button(self.frame(w, h, (x, y)))
+                self.assertIsNotNone(got, (w, h, x, y))
+                self.assertLess(max(abs(got[0] - x * w), abs(got[1] - y * h)), .02 * h, (w, h, x, y))
+
+    def test_other_text_is_not_shake(self):
+        from autofisch.detector import detect_shake_button
+        for w, h in ((2560, 1369), (1920, 1009), (1280, 720)):
+            for seed in range(3):
+                self.assertIsNone(detect_shake_button(self.frame(w, h, None, seed)), (w, h, seed))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

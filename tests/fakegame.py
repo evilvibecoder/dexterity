@@ -231,13 +231,14 @@ class Sim:
                 box(0.58 * rw + i * 8, 0.235 * rh, 0.58 * rw + i * 8 + 5, 0.255 * rh, (255, 255, 255))
         if self.prompt is not None and self.phase == "shake":
             px, py = self.prompt[0] * rw, self.prompt[1] * rh
-            r = 0.095 * rh
-            for dy in range(int(-r), int(r) + 1):
-                half = math.sqrt(max(0, r * r - dy * dy))
-                box(px - half, py + dy, px + half, py + dy + 1, (18, 18, 22))
-            for i in range(-6, 7):                          # "SHAKE" lettering
-                box(px + i * 0.0065 * rw, py - 0.012 * rh, px + i * 0.0065 * rw + 2.4 * rw / 1280,
-                    py + 0.012 * rh, (252, 252, 252))
+            # sizes measured on real prompts: blue ring, dim inside, thin white letters
+            for r, col in ((0.0595 * rh, (110, 200, 255)), (0.0535 * rh, (18, 18, 22))):
+                for dy in range(int(-r), int(r) + 1):
+                    half = math.sqrt(max(0, r * r - dy * dy))
+                    box(px - half, py + dy, px + half, py + dy + 1, col)
+            for i in range(-5, 6):                          # "SHAKE" lettering
+                box(px + i * 0.0072 * rh - 1, py - 0.010 * rh, px + i * 0.0072 * rh + 1,
+                    py + 0.010 * rh, (252, 252, 252))
         if self.phase == "charge" and self.meter:
             x, y0, y1 = 0.56 * rw, 0.36 * rh, 0.60 * rh
             wd = max(8, 0.010 * rh)

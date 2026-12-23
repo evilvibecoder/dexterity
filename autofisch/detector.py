@@ -3111,15 +3111,22 @@ def detect_halibut_exclamation(
     return float(max(0.0, min(1.0, cx)))
 
 
-def _ringed_shake(frame, r, g, b, x1: int, y1: int) -> Optional[Tuple[int, int]]:
-    """[Dexterity] The SHAKE circle by its shape: white letters in the middle of a bright ring. Its
-    inside is see-through, so over bright water it is not dark enough for the test below."""
-    h, w = frame.shape[:2]
-    r, g, b = r.astype(np.uint8), g.astype(np.uint8), b.astype(np.uint8)
+def detect_shake_button(frame_rgb: np.ndarray) -> Optional[Tuple[int, int]]:
+    """Centre (x, y) of the SHAKE circle in a Roblox client screenshot, or None.
+
+    [Dexterity] Found by its shape: thin white letters on something dim, in the middle of a bright
+    ring. Other bright text (quests, catch messages, windows on top) has no ring around it."""
+    h, w = frame_rgb.shape[:2]
+    if h < 120 or w < 160:
+        return None
+    x1, x2 = int(w * 0.06), int(w * 0.94)
+    y1, y2 = int(h * 0.08), int(h * 0.92)
+    r, g, b = (np.ascontiguousarray(frame_rgb[y1:y2:2, x1:x2:2, c]) for c in range(3))
     lo = np.minimum(np.minimum(r, g), b)
     hi = np.maximum(np.maximum(r, g), b)
-    white = (lo >= 200) & (hi - lo <= 30)
-    bh, bw = max(6, int(h * 0.011)), max(16, int(h * 0.036))       # the word, in half-size pixels
+    lit = 150 if h >= 900 else 110                   # thin letters blur on a small screen
+    white = (lo >= lit) & (hi - lo <= 40)
+    bh, bw = max(6, int(h * 0.011)), max(16, int(h * 0.036)) // 2 * 2     # the word, half-size pixels
     if bh >= white.shape[0] or bw >= white.shape[1]:
         return None
 
@@ -3128,97 +3135,55 @@ def _ringed_shake(frame, r, g, b, x1: int, y1: int) -> Optional[Tuple[int, int]]
         np.cumsum(np.cumsum(m, axis=0, dtype=np.int32), axis=1, out=it[1:, 1:])
         it = it[:, ::2]                               # every other column is close enough
         k = bw // 2
-        return (it[bh::2, k:] - it[:-bh:2, k:] - it[bh::2, :-k] + it[:-bh:2, :-k]) / float(bh * 2 * k)
+        return (it[bh::2, k:] - it[:-bh:2, k:] - it[bh::2, :-k] + it[:-bh:2, :-k]) / float(bh * bw)
 
-    s, dim = share(white), share(hi <= 130)
-    s = np.where((s >= 0.05) & (s <= 0.22) & (dim >= 0.70), s, 0.0)       # letters on something dim
+    letters, dim = share(white), share(hi <= 140)
+    s = np.where((letters >= 0.03) & (letters <= 0.34) & (dim >= 0.55), letters, 0.0)
+    # just above and below the word the circle is empty and dim (other text has more lines there)
+    d = max(1, int(round(h * 0.028 / 4)))
+    if s.shape[0] <= 2 * d:
+        return None
+    empty = (letters <= 0.03) & (dim >= 0.80)
+    s[:d] = s[-d:] = 0.0
+    s[d:-d][~(empty[:-2 * d] & empty[2 * d:])] = 0.0
+    # best spot of every small tile, so one big text can't use up all the tries
+    th, tw = max(2, bh // 2), max(2, bw // 4)
+    ny, nx = s.shape[0] // th, s.shape[1] // tw
+    if not ny or not nx:
+        return None
+    tiles = s[:ny * th, :nx * tw].reshape(ny, th, nx, tw).swapaxes(1, 2).reshape(ny * nx, th * tw)
+    at, top = tiles.argmax(axis=1), tiles.max(axis=1)
     ang = np.linspace(0, 2 * np.pi, 40, endpoint=False)
-    ca, sa = np.cos(ang), np.sin(ang)
-    radii = np.arange(0.045, 0.080, 0.0015) * h
-    for _ in range(16):
-        by, bx = divmod(int(np.argmax(s)), s.shape[1])
-        if s[by, bx] <= 0:
-            return None
-        cx0, cy0 = x1 + 2 * (2 * bx + bw // 2), y1 + 2 * (2 * by + bh // 2)
-        for _k in range(3):                           # centre on the letters
-            wy, wx = max(0, cy0 - int(0.017 * h)), max(0, cx0 - int(0.043 * h))
-            part = frame[wy:cy0 + int(0.017 * h), wx:cx0 + int(0.043 * h)]
-            yy, xx = np.nonzero(part.min(axis=2) >= 200)
-            if xx.size:
-                cx0, cy0 = wx + int(xx.min() + xx.max()) // 2, wy + int(yy.min() + yy.max()) // 2
-        for dy in (0, -3, 3):
-            for dx in (0, -3, 3):
-                xs = np.rint(cx0 + dx + radii[:, None] * ca).astype(int)
-                ys = np.rint(cy0 + dy + radii[:, None] * sa).astype(int)
-                if xs.min() < 0 or ys.min() < 0 or xs.max() >= w or ys.max() >= h:
-                    continue
-                ring = frame[ys, xs].max(axis=-1).astype(np.int16)
-                k = int(np.argmax(np.median(ring, axis=1)))
-                inner = frame[np.rint(cy0 + dy + 0.6 * radii[k] * sa).astype(int),
-                              np.rint(cx0 + dx + 0.6 * radii[k] * ca).astype(int)].max(axis=-1).astype(np.int16)
-                if float((ring[k] >= 190).mean()) >= 0.85 and float((inner <= 130).mean()) >= 0.75 \
-                        and float(np.median(ring[k])) - float(np.median(inner)) >= 90:
-                    return int(cx0 + dx), int(cy0 + dy)
-        s[max(0, by - bh // 2):by + bh // 2, max(0, bx - bw // 2):bx + bw // 2] = 0.0
+    radii = np.arange(0.040, 0.085, 0.0015) * h
+    ring_x, ring_y = radii[:, None] * np.cos(ang), radii[:, None] * np.sin(ang)
+    hy, hx = int(0.019 * h), int(0.041 * h)
+    tried = set()
+    for t in np.argsort(-top)[:400]:
+        if top[t] <= 0:
+            break
+        by, bx = (t // nx) * th + at[t] // tw, (t % nx) * tw + at[t] % tw
+        cx, cy = x1 + 2 * (2 * int(bx) + bw // 2), y1 + 2 * (2 * int(by) + bh // 2)
+        for _ in range(4):                            # centre on the letters, looking for the ring
+            wy, wx = max(0, cy - hy), max(0, cx - hx)
+            part = frame_rgb[wy:cy + hy, wx:cx + hx]
+            low = part.min(axis=2)
+            ys, xs = np.nonzero((low >= lit) & (part.max(axis=2) - low <= 40))
+            if not xs.size:
+                break
+            cx, cy = wx + int(xs.mean()), wy + int(ys.mean())
+            if (cx // 2, cy // 2) in tried:
+                break
+            tried.add((cx // 2, cy // 2))
+            px, py = np.rint(cx + ring_x).astype(int), np.rint(cy + ring_y).astype(int)
+            if px.min() < 0 or py.min() < 0 or px.max() >= w or py.max() >= h:
+                break
+            ring = frame_rgb[py, px].max(axis=-1).astype(np.int16)
+            k = int(np.argmax(np.median(ring, axis=1)))
+            band = ring[max(0, k - 2):k + 3].max(axis=0)          # a little off-centre is fine
+            ix, iy = np.rint(cx + 0.6 * ring_x[k]).astype(int), np.rint(cy + 0.6 * ring_y[k]).astype(int)
+            inner = frame_rgb[iy, ix].max(axis=-1).astype(np.int16)
+            dark = float(np.median(inner))
+            if float((band >= max(110.0, dark + 60)).mean()) >= 0.85 \
+                    and float((inner <= 140).mean()) >= 0.75 and float(np.median(band)) - dark >= 90:
+                return cx, cy
     return None
-
-
-def detect_shake_button(frame_rgb: np.ndarray) -> Optional[Tuple[int, int]]:
-    """Detect the white-bordered dark 'SHAKE' circle in a Roblox client screenshot.
-
-    Returns (x, y) relative to frame_rgb if found, else None.
-    Uses lightweight downsampled grid scanning (NumPy only).
-    """
-    h, w, _ = frame_rgb.shape
-    if h < 120 or w < 160:
-        return None
-
-    # Ignore edges (chat on left, leaderboard on right, hotbar at bottom, top bar)
-    x1, x2 = int(w * 0.18), int(w * 0.82)
-    y1, y2 = int(h * 0.15), int(h * 0.80)
-    sub = frame_rgb[y1:y2:2, x1:x2:2]  # 2x downsample for speed
-
-    r = sub[:, :, 0].astype(np.int16)
-    g = sub[:, :, 1].astype(np.int16)
-    b = sub[:, :, 2].astype(np.int16)
-
-    # Pure crisp white pixels of the 'SHAKE' text & thin circular ring
-    c_max = np.maximum(np.maximum(r, g), b)
-    c_min = np.minimum(np.minimum(r, g), b)
-    white = (r >= 220) & (g >= 220) & (b >= 220) & ((c_max - c_min) <= 22)
-    dark = (r <= 45) & (g <= 45) & (b <= 52)
-
-    sh, sw = white.shape
-    # The SHAKE button has a compact cluster of white letters surrounded by dark interior
-    # Block size roughly ~48x24 in 2x-downsampled space (~96x48 px at 1080p)
-    bh = max(10, int(sh * 0.07))
-    bw = max(24, int(sw * 0.12))
-    if bh >= sh or bw >= sw:
-        return None
-
-    # Integral images for O(1) sliding window sums
-    w_int = np.pad(white.astype(np.int32), ((1, 0), (1, 0))).cumsum(axis=0).cumsum(axis=1)
-    d_int = np.pad(dark.astype(np.int32), ((1, 0), (1, 0))).cumsum(axis=0).cumsum(axis=1)
-
-    w_sum = w_int[bh:, bw:] - w_int[:-bh, bw:] - w_int[bh:, :-bw] + w_int[:-bh, :-bw]
-    d_sum = d_int[bh:, bw:] - d_int[:-bh, bw:] - d_int[bh:, :-bw] + d_int[:-bh, :-bw]
-
-    area = float(bh * bw)
-    w_ratio = w_sum / area
-    d_ratio = d_sum / area
-
-    # SHAKE text box has ~4%–22% crisp white pixels inside a >=55% dark circular interior
-    valid = (w_ratio >= 0.04) & (w_ratio <= 0.24) & (d_ratio >= 0.55)
-    ringed = _ringed_shake(frame_rgb, r, g, b, x1, y1)         # [Dexterity]
-    if ringed is not None:
-        return ringed
-    if not valid.any():
-        return None
-
-    score = np.where(valid, w_ratio * d_ratio, 0.0)
-    idx = int(np.argmax(score))
-    by, bx = divmod(idx, score.shape[1])
-
-    cx = x1 + (bx + bw // 2) * 2
-    cy = y1 + (by + bh // 2) * 2
-    return (int(cx), int(cy))
