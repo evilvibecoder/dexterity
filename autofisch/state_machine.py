@@ -264,7 +264,10 @@ class FishingBot:
             if self._mouse_is_down or force_mouse_up:
                 mouse_up()
             self._mouse_is_down = False
-            self._exit_ui_navigation()
+            # [Dexterity] only while Roblox is in front: elsewhere the key goes to another app and
+            # Roblox stays in UI navigation (_nav_active is kept, so the next start knows)
+            if is_roblox_foreground():
+                self._exit_ui_navigation()
         except Exception:
             self._mouse_is_down = False
             self._nav_active = False
