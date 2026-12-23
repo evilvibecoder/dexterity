@@ -28,6 +28,9 @@ from .vision import (SEARCH_X0, SEARCH_X1, SEARCH_Y0, SEARCH_Y1, ReelVision, Vis
 TRACK_H = 0.0305          # track height / client height (42 / 1369)
 TRACK_HALF_W = 0.202      # track half width / client width
 NOTE_BAND = 0.60          # how far above the track notes can be (client heights)
+NOTE_BLIND = 0.06         # notes can't be seen this close above the track (client heights)
+NOTE_COAST = 0.15         # keep a falling note this long without seeing it (seconds)
+CLICK_LAG = 0.060         # click -> bar reacts on screen (median of 420 clicks in real recordings)
 PIN_Y0, PIN_Y1 = 0.22, 0.97     # capture rows (client height fractions)
 
 
@@ -164,13 +167,19 @@ class PinionVision:
             fx = int(fish * span / 2)
             k = int(0.05 * span / 2)
             m[-int(0.04 * client_h / 2):, max(0, fx - k):fx + k + 1] = False
-        colsum = m.sum(axis=0)
-        for s0, e0 in _groups(colsum > 0, max(2, int(0.01 * span / 2))):
-            if colsum[s0:e0].sum() < 6 or (e0 - s0) > 0.11 * span / 2:
-                continue
-            ys = np.flatnonzero(m[:, s0:e0].any(axis=1))
-            bottom = band_top + int(ys.max()) * 2
-            notes.append((((s0 + e0) / 2) * 2 / span, max(0.0, (ty0 - bottom) / client_h)))
+        # split the hits into separate blobs: by column, then by row, then by column again, so a
+        # note above another one (or above/below bright scenery) is not merged with it
+        cgap, rgap = max(2, int(0.01 * span / 2)), max(2, int(0.008 * client_h / 2))
+        for s0, e0 in _groups(m.any(axis=0), cgap):
+            for r0, r1 in _groups(m[:, s0:e0].any(axis=1), rgap):
+                for c0, c1 in _groups(m[r0:r1, s0:e0].any(axis=0), cgap):
+                    blob = m[r0:r1, s0 + c0:s0 + c1]
+                    if blob.sum() < 6 or (c1 - c0) > 0.11 * span / 2:
+                        continue
+                    ys = np.flatnonzero(blob.any(axis=1))
+                    bottom = band_top + (r0 + int(ys.max())) * 2
+                    notes.append((((2 * s0 + c0 + c1) / 2) * 2 / span,
+                                  max(0.0, (ty0 - bottom) / client_h)))
         return notes
 
     def _analyze(self, img: np.ndarray, client_w: int, client_h: int, region_x: int, row_off: int = 0):
@@ -298,27 +307,39 @@ class NoteTracker:
 
     def update(self, seen: List[Tuple[float, float]], now: float, bar: Optional[Tuple[float, float]],
                fish: Optional[float] = None):
-        new = []
+        new, used = [], set()
         for x, dist in seen:
-            match = None
-            for o in self.notes:
-                if abs(o["x"] - x) < 0.03 and o["dist"] >= dist - 0.01:
-                    match = o
-                    break
-            if match is not None:
-                dt = now - match["t"]
-                if dt > 0.008:
-                    sp = (match["dist"] - dist) / dt
-                    if 0.05 < sp < 5.0:
-                        self.speed = 0.85 * self.speed + 0.15 * sp
-                if match["first"] - dist >= 0.006:
-                    match["moving"] = True            # really falling (world objects don't move)
-                match.update(x=0.7 * match["x"] + 0.3 * x, dist=dist, t=now)
-                new.append(match)
-            else:
-                new.append({"x": x, "dist": dist, "t": now, "first": dist, "moving": False})
-        for o in self.notes:                         # vanished near the track = landed
-            if o not in new and o["moving"] and o["dist"] < 0.13 and bar is not None:
+            best = None
+            for i, o in enumerate(self.notes):
+                gap = now - o["t"]
+                off = abs(dist - (o["dist"] - self.speed * gap))      # vs where it should be by now
+                if i in used or abs(o["x"] - x) >= 0.03 or o["dist"] < dist - 0.01 \
+                        or off > 0.03 + 1.5 * self.speed * gap:
+                    continue
+                score = abs(o["x"] - x) + off
+                if best is None or score < best[0]:
+                    best = (score, i)
+            if best is None:
+                new.append({"x": x, "dist": dist, "t": now, "first": dist, "t0": now, "moving": False})
+                continue
+            used.add(best[1])
+            o = self.notes[best[1]]
+            if o["first"] - dist >= 0.006:
+                o["moving"] = True                    # really falling (world objects don't move)
+            if now - o["t0"] >= 0.08:                 # over its whole fall: repeated frames cancel out
+                sp = (o["first"] - dist) / (now - o["t0"])
+                if 0.05 < sp < 5.0:
+                    self.speed = 0.85 * self.speed + 0.15 * sp
+            o.update(x=0.7 * o["x"] + 0.3 * x, dist=dist, t=now)
+            new.append(o)
+        for i, o in enumerate(self.notes):
+            if i in used or not o["moving"]:
+                continue
+            # not seen this time: still above the blind strip over the track -> a missed look, keep it
+            if o["dist"] - self.speed * (now - o["t"]) > NOTE_BLIND:
+                if now - o["t"] <= NOTE_COAST:
+                    new.append(o)
+            elif bar is not None:                     # reached the track = landed
                 if bar[0] <= o["x"] <= bar[1]:
                     self.caught += 1
                 else:
@@ -355,20 +376,3 @@ class NoteTracker:
         if lo <= hi:
             return min(max(nx, lo), hi), True
         return min(max(nx, note_lo), note_hi), True
-        nx = best[1]
-        # bar centres that keep the NOTE inside ...
-        lo = max(half, nx - (half - margin))
-        hi = min(1.0 - half, nx + (half - margin))
-        note_lo, note_hi = lo, hi
-        if note_lo > note_hi:
-            note_lo = note_hi = min(max(nx, half), 1.0 - half)
-        # prefer centres that ALSO keep the fish in (or a hair outside) the bar
-        slack = 0.03
-        flo, fhi = fish - (half + slack), fish + (half + slack)
-        lo, hi = max(note_lo, flo), min(note_hi, fhi)
-        if lo <= hi:
-            return min(max(nx, lo), hi), True          # as close to centred on the note as allowed
-        # can't have both: go for the note when it is close to landing (like the old version)
-        if best[0] <= 0.8:
-            return min(max(nx, note_lo), note_hi), True
-        return fish, False

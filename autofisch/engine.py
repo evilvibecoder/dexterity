@@ -35,7 +35,7 @@ from .state_machine import BotState, BotTelemetry
 from .vision import ReelVision
 from .castmeter import CastMeter
 from .hotbar import band_region, equipped_slot
-from .pinion import NoteTracker, PinionVision
+from .pinion import CLICK_LAG, NoteTracker, PinionVision
 from .win32_utils import (
     NAV_KEY_MAP,
     VK_OEM_5,
@@ -525,7 +525,7 @@ class FischEngine:
                     img = self._grab(sct, rx + sx, ry + sy + b0, sw, b1 - b0)
                     vr, seen_notes = vision.analyze(img, rw, rh, sx, row_off=b0)
                     # notes: a separate, larger grab only every few frames (they fall slowly)
-                    if state == BotState.REELING and vr.present and not low:
+                    if state == BotState.REELING and vr.present:
                         note_tick += 1
                         nb = vision.notes_band(rh) if note_tick % 2 == 0 else None
                         if nb is not None and b0 > 0:
@@ -639,7 +639,9 @@ class FischEngine:
                     mouse_up()
                     self._mouse_is_down = False
                     ctrl.reset()
+                    nc, nm = notes.caught, notes.missed      # session totals, like the other stats
                     notes = NoteTracker()
+                    notes.caught, notes.missed = nc, nm
                     state, state_t = BotState.REELING, now
                     reel_start = last_seen = now
                     last_loop_t = None
@@ -795,7 +797,8 @@ class FischEngine:
                     if last_loop_t is not None:
                         dt_ema = 0.85 * dt_ema + 0.15 * min(0.2, loop_t - last_loop_t)
                     last_loop_t = loop_t
-                    ctrl.latency_extra = max(0.0, min(0.13, 1.8 * (proc_ema + 0.5 * dt_ema) - 0.022))
+                    ctrl.latency_extra = max(0.0, min(0.13, 1.8 * (proc_ema + 0.5 * dt_ema) - 0.022
+                                                      + (CLICK_LAG if pinion else 0.0)))
                     out = ctrl.update(cdet, now)
                     hold = bool(out.hold_mouse)
                     self._hold(hold)
