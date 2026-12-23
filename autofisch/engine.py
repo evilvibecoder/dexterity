@@ -1060,6 +1060,7 @@ class FischEngine:
         target = float(getattr(self.config, "perfect_cast_target", 0.93))
         t0 = time.perf_counter()
         box = None
+        tall = []                           # measured heights of the whole tube
         last_find = 0.0
         hist = []
         fills = []
@@ -1075,25 +1076,41 @@ class FischEngine:
             if box is not None and el > 0.9 and not any(x > 0.02 for x in fills):
                 break
             try:
-                # (re)find the tube now and then; keep the tallest box (the tube doesn't move)
+                # (re)find the tube now and then; keep the tallest box
                 good = box is not None and (box[3] - box[2]) >= 0.14 * rh
-                if box is None or (not good and now - last_find > 0.25 and el < 1.0):
+                stuck = box is not None and el > 0.45 and not any(x > 0.02 for x in fills[-8:])
+                if box is None or ((not good or stuck) and now - last_find > 0.25 and el < 1.0):
                     last_find = now
                     img = self._grab(sct, rx + mx, ry + my, mw, mh)
                     m = CastMeter()
                     b = m.find(img, rh)
-                    if b is not None and (box is None or (b[3] - b[2]) > (box[3] - box[2]) + 2):
-                        box = b
+                    if b is not None and (box is None or stuck or (b[3] - b[2]) > (box[3] - box[2]) + 2):
+                        box, tall = b, []
                     if box is None:
                         if el > 1.0:
                             break                       # no meter: just cast
                         continue
                 xl, xr, top, bot = box
-                pad = 6
-                strip = self._grab(sct, rx + mx + xl - pad, ry + my + top, xr - xl + 2 * pad, bot - top)
+                # Grab a bit around it and look again: the camera is often still moving after a
+                # catch, so the tube slides by several pixels while it fills.
+                pad = max(8, 2 * (xr - xl))
+                gx0, gy0 = max(0, xl - pad), max(0, top - int(0.24 * (bot - top)))
+                gx1, gy1 = min(mw, xr + pad), min(mh, bot + int(0.06 * (bot - top)) + 4)
+                strip = self._grab(sct, rx + mx + gx0, ry + my + gy0, gx1 - gx0, gy1 - gy0)
                 m2 = CastMeter()
-                m2.box = (pad, pad + xr - xl, 0, bot - top)
-                f = m2.fill(strip)
+                b = m2.find(strip, rh)
+                old = (xl - gx0, xr - gx0, top - gy0, bot - gy0)
+                if b is not None and abs((b[1] - b[0]) - (xr - xl)) <= 3 and b[3] - b[2] >= 0.6 * (bot - top):
+                    box = (b[0] + gx0, b[1] + gx0, b[2] + gy0, b[3] + gy0)
+                    tall.append(m2.full_height(strip))
+                else:
+                    m2.box = old
+                    if not tall:
+                        tall.append(m2.full_height(strip))
+                rows = m2.fill_rows(strip)
+                tips = [x for x, seen in tall if seen]
+                full = float(np.median(tips)) if tips else max(x for x, _ in tall)
+                f = None if rows is None else min(1.0, rows / full)
             except Exception:
                 break
             if f is None:

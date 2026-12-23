@@ -105,6 +105,35 @@ class CastMeter:
         self.box = (x0, x1, top, bot)
         return self.box
 
+    # The top ~6 % of the tube is a see-through light tip without the black outline, so find()
+    # stops below it.
+    TIP = 0.062
+
+    def full_height(self, img: np.ndarray) -> Tuple[float, bool]:
+        """Height of the whole tube, tip included: (height, True when the tip itself was seen)."""
+        xl, xr, top, bot = self.box
+        h = bot - top
+        guess = h * (1.0 + self.TIP), False
+        g = xr - xl
+        ya = max(0, top - int(0.22 * h))              # text over the tube can hide more than the tip
+        if xl - g < 0 or xr + g + 1 >= img.shape[1] or top - ya < 6:
+            return guess
+        lo = img[ya:top + 2].min(axis=2).astype(np.int16)
+        inner = lo[:, xl + 3:xr - 1]
+        out = np.concatenate([lo[:, xl - g:xl - 2], lo[:, xr + 4:xr + g + 1]], axis=1)
+        d = np.median(inner, axis=1) - np.median(out, axis=1)     # the tip only adds light
+        flat = inner.max(axis=1) - inner.min(axis=1) <= 40
+        fade = max(4, int(0.03 * h))
+        for i in range(2, len(d) - fade):
+            if d[i] >= 30 and flat[i] and abs(d[i - 2]) <= 14 and d[i + fade] <= d[i] - 20:
+                return float(bot - (ya + i)), True
+        return guess
+
+    def fill_rows(self, img: np.ndarray) -> Optional[int]:
+        """Height in pixels of the white fill of the tube in self.box."""
+        f = self.fill(img)
+        return None if f is None else int(round(f * (self.box[3] - self.box[2])))
+
     def fill(self, img: np.ndarray) -> Optional[float]:
         """Fill fraction 0..1 of the tube found by find() (same capture geometry)."""
         if self.box is None:

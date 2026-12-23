@@ -3111,6 +3111,58 @@ def detect_halibut_exclamation(
     return float(max(0.0, min(1.0, cx)))
 
 
+def _ringed_shake(frame, r, g, b, x1: int, y1: int) -> Optional[Tuple[int, int]]:
+    """[Dexterity] The SHAKE circle by its shape: white letters in the middle of a bright ring. Its
+    inside is see-through, so over bright water it is not dark enough for the test below."""
+    h, w = frame.shape[:2]
+    r, g, b = r.astype(np.uint8), g.astype(np.uint8), b.astype(np.uint8)
+    lo = np.minimum(np.minimum(r, g), b)
+    hi = np.maximum(np.maximum(r, g), b)
+    white = (lo >= 200) & (hi - lo <= 30)
+    bh, bw = max(6, int(h * 0.011)), max(16, int(h * 0.036))       # the word, in half-size pixels
+    if bh >= white.shape[0] or bw >= white.shape[1]:
+        return None
+
+    def share(m):
+        it = np.zeros((m.shape[0] + 1, m.shape[1] + 1), np.int32)
+        np.cumsum(np.cumsum(m, axis=0, dtype=np.int32), axis=1, out=it[1:, 1:])
+        it = it[:, ::2]                               # every other column is close enough
+        k = bw // 2
+        return (it[bh::2, k:] - it[:-bh:2, k:] - it[bh::2, :-k] + it[:-bh:2, :-k]) / float(bh * 2 * k)
+
+    s, dim = share(white), share(hi <= 130)
+    s = np.where((s >= 0.05) & (s <= 0.22) & (dim >= 0.70), s, 0.0)       # letters on something dim
+    ang = np.linspace(0, 2 * np.pi, 40, endpoint=False)
+    ca, sa = np.cos(ang), np.sin(ang)
+    radii = np.arange(0.045, 0.080, 0.0015) * h
+    for _ in range(16):
+        by, bx = divmod(int(np.argmax(s)), s.shape[1])
+        if s[by, bx] <= 0:
+            return None
+        cx0, cy0 = x1 + 2 * (2 * bx + bw // 2), y1 + 2 * (2 * by + bh // 2)
+        for _k in range(3):                           # centre on the letters
+            wy, wx = max(0, cy0 - int(0.017 * h)), max(0, cx0 - int(0.043 * h))
+            part = frame[wy:cy0 + int(0.017 * h), wx:cx0 + int(0.043 * h)]
+            yy, xx = np.nonzero(part.min(axis=2) >= 200)
+            if xx.size:
+                cx0, cy0 = wx + int(xx.min() + xx.max()) // 2, wy + int(yy.min() + yy.max()) // 2
+        for dy in (0, -3, 3):
+            for dx in (0, -3, 3):
+                xs = np.rint(cx0 + dx + radii[:, None] * ca).astype(int)
+                ys = np.rint(cy0 + dy + radii[:, None] * sa).astype(int)
+                if xs.min() < 0 or ys.min() < 0 or xs.max() >= w or ys.max() >= h:
+                    continue
+                ring = frame[ys, xs].max(axis=-1).astype(np.int16)
+                k = int(np.argmax(np.median(ring, axis=1)))
+                inner = frame[np.rint(cy0 + dy + 0.6 * radii[k] * sa).astype(int),
+                              np.rint(cx0 + dx + 0.6 * radii[k] * ca).astype(int)].max(axis=-1).astype(np.int16)
+                if float((ring[k] >= 190).mean()) >= 0.85 and float((inner <= 130).mean()) >= 0.75 \
+                        and float(np.median(ring[k])) - float(np.median(inner)) >= 90:
+                    return int(cx0 + dx), int(cy0 + dy)
+        s[max(0, by - bh // 2):by + bh // 2, max(0, bx - bw // 2):bx + bw // 2] = 0.0
+    return None
+
+
 def detect_shake_button(frame_rgb: np.ndarray) -> Optional[Tuple[int, int]]:
     """Detect the white-bordered dark 'SHAKE' circle in a Roblox client screenshot.
 
@@ -3157,6 +3209,9 @@ def detect_shake_button(frame_rgb: np.ndarray) -> Optional[Tuple[int, int]]:
 
     # SHAKE text box has ~4%–22% crisp white pixels inside a >=55% dark circular interior
     valid = (w_ratio >= 0.04) & (w_ratio <= 0.24) & (d_ratio >= 0.55)
+    ringed = _ringed_shake(frame_rgb, r, g, b, x1, y1)         # [Dexterity]
+    if ringed is not None:
+        return ringed
     if not valid.any():
         return None
 

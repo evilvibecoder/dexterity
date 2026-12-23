@@ -256,9 +256,9 @@ def timed_item_uses_item_then_rod():
 
 # ------------------------------------------------------------------ 3. cast meter (real time)
 class Meter:
-    def __init__(self, size=(1920, 1080), x=.6, speed=1.2, fps=60, shape="up", bg=70, delay=.1, scale=1.0):
+    def __init__(self, size=(1920, 1080), x=.6, speed=1.2, fps=60, shape="up", bg=70, delay=.1, scale=1.0, drift=0, text=False):
         self.w, self.h = size; self.x, self.speed, self.fps, self.shape, self.bg, self.delay = x, speed, fps, shape, bg, delay
-        self.t0 = time.perf_counter(); self.mh = int(size[1] * .22 * scale); self.mw = max(9, int(size[1] * .014 * scale))
+        self.drift, self.text = drift, text; self.t0 = time.perf_counter(); self.mh = int(size[1] * .22 * scale); self.mw = max(9, int(size[1] * .014 * scale))
     def fill(self, t):
         e = max(0, t - self.t0 - self.delay) * self.speed
         if self.shape == "never": return 0.0
@@ -268,11 +268,19 @@ class Meter:
     def grab(self, sct, x, y, w, h):
         im = np.full((h, w, 3), self.bg, np.uint8)
         if self.shape != "none":
-            X, Y = int(self.w * self.x) - x, int(self.h * .3) - y
+            mv = int(self.drift * (time.perf_counter() - self.t0))           # the camera is still moving
+            X, Y = int(self.w * self.x) - x + mv, int(self.h * .3) - y + mv
             f = self.fill(time.perf_counter())
             def r(x0, y0, x1, y1, v): im[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = v
             r(X - 2, Y - 2, X + self.mw + 2, Y + self.mh + 2, 8); r(X, Y, X + self.mw, Y + self.mh, 62)
             r(X, Y + int(round(self.mh * (1 - f))), X + self.mw, Y + self.mh, 235)
+            n = max(3, int(self.mh * .062))                     # the real tube ends in a see-through light tip
+            for i in range(n):
+                v = min(255, self.bg + int(80 * (1 - i / (n * .7)))) if i < n * .7 else int(self.bg * .6)
+                r(X - 2, Y - 2 + i, X + self.mw + 2, Y - 1 + i, max(v, 45))
+            r(X - 6, Y - 4, X + self.mw + 6, Y - 2, self.bg)
+            if self.text:                                       # a fish name lies over the top part
+                for k in range(3): r(X - 20 + 14 * k, Y + int(self.mh * .09), X - 12 + 14 * k, Y + int(self.mh * .15), 255)
         time.sleep(1 / self.fps); return im
 
 def cast(**kw):
@@ -285,9 +293,10 @@ def perfect_cast_accuracy():
     out, bad = [], []
     for kw in [dict(speed=s, fps=f) for s in (.7, 1.2, 1.8) for f in (120, 60, 30)] + \
               [dict(x=.36), dict(x=.7), dict(size=(1280, 720)), dict(size=(2560, 1440)), dict(bg=12), dict(bg=200),
-               dict(shape="bounce"), dict(shape="wrap"), dict(size=(1280, 720), scale=.6)]:
+               dict(shape="bounce"), dict(shape="wrap"), dict(size=(1280, 720), scale=.6),
+               dict(drift=40), dict(drift=-40), dict(text=True), dict(text=True, drift=30, size=(2560, 1440))]:
         r, true, el = cast(**kw); out.append((kw, r, round(true, 3), round(el, 2)))
-        if r is None or not .80 <= true <= 1.0: bad.append(out[-1])
+        if r is None or not .86 <= true <= 1.0: bad.append(out[-1])
     print("     true fill at release:", " ".join(f"{o[2]:.2f}" for o in out))
     assert not bad, bad
 
