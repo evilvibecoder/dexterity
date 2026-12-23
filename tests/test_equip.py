@@ -391,6 +391,7 @@ class Root:
 def app(mode="auto"):
     a = FM.App.__new__(FM.App); a.cfg = AppConfig(detector_mode=mode, wait_timeout_sec=20.0)
     a.ui = {"debug": False, "topmost": True}; a.root = Root(); a.sliders = {}; a.starting = 0; a.preview = False
+    a.switch_vars = []; a._count_id = a._equip_th = a._equip_eng = a.appraiser = None; a._equip_pending = a._session = False
     a.log = lambda m: None; a.save = lambda: None; a.bot = a.make_bot()
     return a
 
