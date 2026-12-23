@@ -118,14 +118,16 @@ class ReelController:
         self._inv_cooldown_until = 0.0
         self._reclicks_during_inv = 0
 
-    def notify_watchdog_reclick(self, now: float) -> None:
+    def notify_watchdog_reclick(self, now: float, pinned: bool = False) -> None:
         """Called when state_machine forces a hardware click re-sync.
 
         Distinguishes dropped clicks (immediately fixed by 1 re-click) from
         genuine Inverted Controls (continues accelerating wrong way AFTER re-click!).
         """
-        if self._inv_score > 0.02:
+        if self._inv_score > 0.02 or pinned:
             self._reclicks_during_inv += 1
+            # give the re-click time to work: only wrong-way motion AFTER it proves inversion
+            self._inv_score = min(self._inv_score, 0.12)
 
     def _apply_inversion(self, want_right: bool) -> bool:
         return (not want_right) if self._controls_inverted else want_right
@@ -337,7 +339,7 @@ class ReelController:
                             (want_right_cur and bar_l_c <= 0.025)
                             or ((not want_right_cur) and bar_r_c >= 0.975)
                         )
-                        if pinned_wrong_wall and self._reclicks_during_inv >= 1:
+                        if pinned_wrong_wall and self._reclicks_during_inv >= 1 and abs(self._bar_vel) < 0.05:
                             self._inv_score += dt_f
                             if self._inv_score >= 0.30:
                                 self._controls_inverted = not self._controls_inverted

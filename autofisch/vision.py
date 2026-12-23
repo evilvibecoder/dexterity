@@ -217,9 +217,12 @@ def _row_edge_fraction_sharp(img: np.ndarray, y: int, c0: int, c1: int) -> float
     """Like _row_edge_fraction but between adjacent rows y-1 and y (keeps close edges apart)."""
     if y <= 0 or y >= img.shape[0] or c1 - c0 < 8:
         return 0.0
-    d = np.abs(img[y - 1, c0:c1].astype(np.int16) - img[y, c0:c1].astype(np.int16)).max(axis=1)
+    diff = img[y - 1, c0:c1].astype(np.int16) - img[y, c0:c1].astype(np.int16)
+    d = np.abs(diff).max(axis=1)
     t = max(3.0, 0.45 * float(np.percentile(d, 90)))
-    return float((d > t).mean())
+    # a real edge changes in ONE direction along the row; scene texture goes both ways
+    s = diff.sum(axis=1)
+    return float(max(((d > t) & (s > 0)).mean(), ((d > t) & (s < 0)).mean()))
 
 
 def _column_profile(img: np.ndarray, r0: int, r1: int, c0: int, c1: int) -> np.ndarray:
@@ -302,6 +305,8 @@ class ReelVision:
     @staticmethod
     def search_region(client_w: int, client_h: int) -> Tuple[int, int, int, int]:
         x0, x1 = int(client_w * SEARCH_X0), int(client_w * SEARCH_X1)
+        half = int(client_h * 0.42)             # 4:3 windows: the track is wider than 52 %
+        x0, x1 = max(0, min(x0, client_w // 2 - half)), min(client_w, max(x1, client_w // 2 + half))
         y0, y1 = int(client_h * SEARCH_Y0), int(client_h * SEARCH_Y1)
         return x0, y0, x1 - x0, y1 - y0
 
@@ -382,7 +387,7 @@ class ReelVision:
             ys = list(range(lo, hi + 1))
             fs = [_row_edge_fraction_sharp(img, y, sc0, sc1) for y in ys]
             fmax = max(fs) if fs else 0.0
-            thr = max(0.10, 0.5 * fmax)
+            thr = max(0.10, 0.35 * fmax)      # a wide bar hides most of the track edge
             runs, cur = [], []
             for y, f in zip(ys, fs):
                 if f >= thr:
@@ -481,6 +486,8 @@ class ReelVision:
                     e = float(grad_v[xl - 1:xl + 2].max() + grad_v[xr - 1:xr + 2].max())
                     if e > best_e:
                         best_e, hw_use = e, hw
+            # a fish parked at the very end hides that track end: the track reaches past it
+            hw_use = max(hw_use, min(abs(pill.cx - center_x) + 0.5 * (pill.x1 - pill.x0), exp_hw * 1.05))
             tx0 = int(round(center_x - hw_use))
             tx1 = int(round(center_x + hw_use))
         tx0, tx1 = max(0, tx0), min(w - 1, tx1)
