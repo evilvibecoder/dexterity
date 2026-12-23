@@ -548,10 +548,12 @@ class ReelVision:
         cols[max(0, bl_px - 4):br_px + 5] = False
         cols[max(0, pill.x0 - 4):pill.x1 + 5] = False
         if cols.sum() >= max(8, 0.06 * (tx1 - tx0)):
-            inside = I[r0:r1][:, cols]
+            # every 3rd column is plenty for these medians (3x cheaper on slow PCs)
+            cidx = np.nonzero(cols)[0][::3]
+            inside = I[r0:r1][:, cidx]
             out_rows = [y for y in (ty0 - o_off - 1, ty0 - o_off, ty1 + o_off, ty1 + o_off + 1)
                         if 0 <= y < h]
-            outside = I[out_rows][:, cols]
+            outside = I[out_rows][:, cidx]
             ts = float(np.abs(np.median(inside, axis=(0, 1)) - np.median(outside, axis=(0, 1))).max())
             # the track is a see-through dark strip: it always darkens what is behind it
             lin = float(np.median(inside.mean(axis=2)))

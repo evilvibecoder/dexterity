@@ -577,6 +577,14 @@ class ReelController:
         self._smooth_target_x = target_x
 
         error = target_x - bar_c
+        # [Dexterity] latency compensation for slow PCs: the click lands L seconds after
+        # the frame was taken, so aim where fish and bar will be by then. latency_extra is
+        # only the delay ABOVE a fast PC's (set by the engine), so fast PCs are unchanged.
+        L = float(getattr(self, "latency_extra", 0.0) or 0.0)
+        if L > 0.0:
+            bar_pred = min(1.0, max(0.0, bar_c + self._bar_vel * L))
+            tgt_pred = target_x if chasing_crit else min(1.0, max(0.0, target_x + self._fish_vel * L))
+            error = tgt_pred - bar_pred
 
         # Wall / ankle snap: ONLY snap to extreme wall when we have a fresh fish
         # reading (<0.12s old) so a momentarily occluded fish at the edge NEVER

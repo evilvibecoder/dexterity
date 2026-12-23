@@ -326,6 +326,9 @@ class FischEngine:
         # second look while reeling: beams / flashes (Seraphic's Divine Judgement, Voyager...)
         # light up the track and shake the screen, which the strict detector rejects
         vision_loose = None if pinion else ReelVision(require_dark=False)
+        # fresh strict detector (no lock) for when the locked band loses the bar - e.g. the
+        # minigame sliding into place at the start of a reel; it re-locks on the right spot
+        vision_relock = None if pinion else ReelVision()
         loose_hits = 0
         session_t0 = time.perf_counter()
         had_focus = False
@@ -340,6 +343,8 @@ class FischEngine:
         harpoon = HarpoonAim(always_sure=(cfg.detector_mode == "halibut_harpoon"))
         harp_on = (not pinion) and bool(getattr(cfg, "halibut_auto_crit", True))
         harp_tick = 0
+        relocks = 0
+        proc_ema, dt_ema, last_loop_t = 0.006, 0.010, None   # for latency compensation
         img_oy = 0                              # client y of the captured image's top row
         notes = NoteTracker()
         ctrl = ReelController(cfg)
@@ -522,6 +527,15 @@ class FischEngine:
                         img = self._grab(sct, rx + sx, ry + sy, sw, sh)
                         vr = vision.analyze(img, rw, rh, sx)
                         img_oy = sy
+                    if state == BotState.REELING and not vr.present and band is not None \
+                            and vision_relock is not None:
+                        img3 = self._grab(sct, rx + sx, ry + sy, sw, sh)
+                        vision_relock.reset()
+                        vr3 = vision_relock.analyze(img3, rw, rh, sx)
+                        if vr3.present:
+                            img, vr, img_oy = img3, vr3, sy
+                            vision, vision_relock = vision_relock, vision   # keep the good lock
+                            relocks += 1
                     if vr.present and vr.det.bar_width is not None:
                         strict_w = float(vr.det.bar_width)
                         strict_cols = vr.track_cols
@@ -604,6 +618,7 @@ class FischEngine:
                     notes = NoteTracker()
                     state, state_t = BotState.REELING, now
                     reel_start = last_seen = now
+                    last_loop_t = None
                     prog_f = None
                     harpoon.reset()
                     dry_casts = 0
@@ -745,6 +760,14 @@ class FischEngine:
                                                    fish_x=tgt, bar_left=det.bar_left, bar_right=det.bar_right,
                                                    bar_center=det.bar_center, bar_width=det.bar_width,
                                                    fish_confidence=det.fish_confidence)
+                    # how late is this frame? (capture + processing + half a loop), minus
+                    # what a fast PC has anyway -> the controller leads by the difference
+                    proc = time.perf_counter() - loop_t
+                    proc_ema = 0.85 * proc_ema + 0.15 * proc
+                    if last_loop_t is not None:
+                        dt_ema = 0.85 * dt_ema + 0.15 * min(0.2, loop_t - last_loop_t)
+                    last_loop_t = loop_t
+                    ctrl.latency_extra = max(0.0, min(0.13, 1.8 * (proc_ema + 0.5 * dt_ema) - 0.022))
                     out = ctrl.update(cdet, now)
                     hold = bool(out.hold_mouse)
                     self._hold(hold)
