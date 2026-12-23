@@ -19,13 +19,16 @@ Rod profiles
     out look-alikes in the scenery. Type in the Rod list to search.
     Not supported yet: Tranquility Rod (4-lane rhythm game), Bellona's Waraxe (two minigames
     at once), Requiem (extra clicks delete the fish).
-  - "(special)" profiles: only for rods with a different minigame.
+  - "(special)" profiles: only for rods with a different minigame. Except for Halibut Harpoon
+    they don't use perfect cast, the hotbar item, the rod re-check or the graphics / zoom
+    options, and fish that get away are counted as catches.
   - Beams and flashes (Seraphic's Divine Judgement, Voyager, Idol's Judgement) no longer
     end the reel early: it keeps tracking the bar through them.
 
 Auto-equip
-  On start it opens the Equipment Bag (key 2), searches the rod name from Tuning,
-  clicks Equip, closes the bag and holds slot 1. It does this ONCE per start.
+  On start it opens the Equipment Bag (key 2), searches the name in the EQUIP box
+  on Home, clicks Equip, closes the bag and holds slot 1. Close your bag before you start.
+  It does this once per start, and again if the rod re-check below finds no bites.
 
 Perfect cast
   Holds the cast and lets go at the top of the power meter (any camera zoom).
@@ -40,7 +43,7 @@ Ease of use (Tuning > Ease of use)
   - Use a hotbar item every few minutes (totem, sundial...): holds that slot, clicks once,
     then takes the rod back.
   - Lower Roblox graphics on start (Shift+F10) and zoom the camera in on start.
-  - Webhook alert if Roblox closes or disconnects while fishing.
+  - Webhook alert if the Roblox window closes while fishing.
   - Settings file: export / import your settings (the webhook URL is never included).
 
 Auto Appraise (Appraise Anywhere gamepass)

@@ -87,13 +87,18 @@ class FischEngine:
         self._lock = threading.Lock()
         self._telemetry = EngineTelemetry(message="Ready")
         self._thread: Optional[threading.Thread] = None
-        self._stale: Optional[threading.Thread] = None     # thread that outlived stop()
-        self._stop = threading.Event()
+        self._stop_ev = threading.Event()
+        self._own = threading.local()
         self._mouse_is_down = False
         self._nav_active = False
         self._debug_saved = 0
         self._wait_saved = 0
         self._cast_saved = 0
+
+    @property
+    def _stop(self) -> threading.Event:
+        """Stop flag of the run this thread belongs to (each start() has its own)."""
+        return getattr(self._own, "stop", self._stop_ev)
 
     # ---------------------------------------------------------------- public API
     @property
@@ -123,31 +128,23 @@ class FischEngine:
     def start(self, preview_only: bool = False) -> None:
         if self.is_running:
             return
-        if self._stale is not None:             # a slow stop() gave up waiting: let that thread end
-            self._stale.join(timeout=10.0)      # first, or clearing _stop would bring it back to life
-            if self._stale.is_alive():
-                self._set(message="Still stopping - try again in a moment")
-                return
-            self._stale = None
         self._debug_saved = 0
         self._wait_saved = 0
         self._cast_saved = 0
         self._prune_debug()
-        self._stop.clear()
+        self._stop_ev = threading.Event()   # a fresh one: an old thread that is still busy stays stopped
         with self._lock:
             t0 = self._telemetry
             keep_c, keep_l = t0.catches, t0.lost
             self._telemetry = EngineTelemetry(catches=keep_c, lost=keep_l, perfect_casts=t0.perfect_casts,
                                               state=BotState.PREVIEW if preview_only else BotState.CASTING)
-        self._thread = threading.Thread(target=self._run, args=(preview_only,), daemon=True)
+        self._thread = threading.Thread(target=self._run, args=(preview_only, self._stop_ev), daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
-            if self._thread.is_alive():
-                self._stale = self._thread
         self._thread = None
         self._release_all()
         with self._lock:
@@ -335,7 +332,9 @@ class FischEngine:
             return None
 
     # ---------------------------------------------------------------- main loop
-    def _run(self, preview: bool) -> None:
+    def _run(self, preview: bool, stop: Optional[threading.Event] = None) -> None:
+        if stop is not None:
+            self._own.stop = stop
         if mss is None:
             self._set(message="mss missing", state=BotState.STOPPED)
             return
@@ -346,9 +345,10 @@ class FischEngine:
         except Exception as e:                       # never leave the mouse held
             self._set(message=f"Error: {e}")
         finally:
-            self._release_all()
             end_high_res_timer()
-            self._set(state=BotState.STOPPED, holding_mouse=False)
+            if self._stop is self._stop_ev:          # else restarted meanwhile: the new run owns the mouse
+                self._release_all()
+                self._set(state=BotState.STOPPED, holding_mouse=False)
 
     def _loop(self, sct, preview: bool) -> None:
         cfg = self.config
