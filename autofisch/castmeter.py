@@ -134,7 +134,12 @@ class CastMeter:
         d = np.median(inner, axis=1) - np.median(out, axis=1)     # the tip only adds light
         flat = inner.max(axis=1) - inner.min(axis=1) <= 40
         fade = max(4, int(0.03 * h))
+        # waves and lights above the tube can look like the tip too: it is only ~6 % of the tube
+        wide = g + 2
+        tallest = 1.10 * h if h >= 18.0 * wide else 23.0 * wide
         for i in range(2, len(d) - fade):
+            if bot - (ya + i) > tallest:
+                continue
             if d[i] >= 30 and flat[i] and abs(d[i - 2]) <= 14 and d[i + fade] <= d[i] - 20:
                 return float(bot - (ya + i)), True
         return guess

@@ -442,6 +442,19 @@ class CastBanner(unittest.TestCase):
                 if not ty - 12 < bot - want * (bot - top) < ty + 48:      # the end itself is hidden there
                     self.assertAlmostEqual(m.fill(im), want, delta=.03, msg=(want, ty))
 
+    def test_wave_above_the_tube_is_not_its_tip(self):
+        """Daylight: a bright wave above the meter made it look too tall, so it never got 'full'."""
+        h, w, xl, xr, top, bot = 352, 55, 22, 33, 64, 332
+        im = np.full((h, w, 3), (90, 95, 125), np.uint8)
+        im[top:bot, xl:xr + 1] = 70
+        im[top:bot, (xl, xr)] = 0
+        im[100:bot, xl + 1:xr] = 245
+        for y in range(19, 30):                          # wave: starts sharply, fades downwards
+            im[y, xl + 1:xr] = np.minimum(255, np.array((90, 95, 125)) + 12 * (30 - y))
+        m = CastMeter(); m.box = (xl, xr, top, bot)
+        tall, seen = m.full_height(im)
+        self.assertLessEqual(tall, 1.1 * (bot - top), (tall, seen))
+
 
 class RealCaptures(unittest.TestCase):
     @classmethod

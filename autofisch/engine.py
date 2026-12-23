@@ -1190,12 +1190,13 @@ class FischEngine:
         hist = []
         jumps = 0
         fills = []
+        peak, gain = 0.0, 1.0
         result = None
         img = None
         while not self._stop.is_set():
             now = time.perf_counter()
             el = now - t0
-            if el > 2.6:
+            if el > (4.5 if peak >= 0.6 else 2.6):      # it goes up and down: a missed top comes again
                 break
             # meter found but it never starts filling (camera too far out, or a rod
             # without a power meter): stop waiting and cast normally
@@ -1240,7 +1241,7 @@ class FischEngine:
                 rows = m2.fill_rows(strip)
                 tips = [x for x, seen in tall if seen]
                 full = float(np.median(tips)) if tips else float(np.percentile([x for x, _ in tall], 70))
-                f = None if rows is None else min(1.0, rows / full)
+                f = None if rows is None else min(1.0, gain * rows / full)
             except Exception:
                 break
             if f is None:
@@ -1252,6 +1253,9 @@ class FischEngine:
             jumps = 0
             fills.append(round(f, 3))
             hist.append((now, f))
+            peak = max(peak, f)
+            if gain == 1.0 and 0.6 <= peak < 0.94 and f < peak - 0.12:
+                gain = 0.94 / peak                      # it turned there: that was the top
             hist = hist[-8:]
             if len(hist) >= 2 and f < hist[-2][1] - 0.25:
                 hist = hist[-1:]                        # meter wrapped: wait for the next climb
