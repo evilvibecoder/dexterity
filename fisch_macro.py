@@ -14,12 +14,15 @@ see LICENSE-autofisch.txt); the reel controller also comes from it.
 Windows only.   F6 = start / stop    F7 = emergency stop
 """
 
+import http.client
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 IS_WIN = os.name == "nt"
@@ -275,18 +278,81 @@ def theme_art(size, which=None):
 # ---------------------------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------------------------
+def clean_config(cfg, fallback=None):
+    """Wrong types / impossible numbers in a hand-edited or old file -> back to the default."""
+    base = fallback or AppConfig()
+    for k in AppConfig.__dataclass_fields__:
+        if k == "roi":
+            continue
+        d, v = getattr(base, k), getattr(cfg, k)
+        num = isinstance(v, (int, float)) and not isinstance(v, bool)
+        if isinstance(d, bool) or isinstance(d, str):
+            ok = type(v) is type(d)
+        elif isinstance(d, int):
+            ok = num and math.isfinite(v) and 0 <= v <= 1e6
+            v = int(v) if ok else v
+        else:
+            ok = num and math.isfinite(v) and 0 <= v <= 1e4
+            v = float(v) if ok else v
+        setattr(cfg, k, v if ok else d)
+    if cfg.auto_shake_mode not in SHAKE_LABEL:
+        cfg.auto_shake_mode = "enter"
+    if cfg.detector_mode not in PROFILE_LABEL:
+        cfg.detector_mode = AUTO
+    r0 = RoiConfig()
+    if any(isinstance(getattr(cfg.roi, k), bool) != isinstance(getattr(r0, k), bool)
+           or not isinstance(getattr(cfg.roi, k), (int, float)) for k in RoiConfig.__dataclass_fields__):
+        cfg.roi = r0
+    return cfg
+
+
 def load_engine_config():
-    fresh = not SETTINGS.exists()
-    cfg = AppConfig.load(SETTINGS)
+    try:            # missing, empty, damaged or somebody else's file: use the app's own defaults
+        fresh = "detector_mode" not in json.loads(SETTINGS.read_text(encoding="utf-8"))
+    except Exception:
+        fresh = True
+    try:
+        cfg = AppConfig.load(SETTINGS)
+    except Exception:                       # e.g. a read-only folder
+        cfg = AppConfig()
     if fresh:
         cfg.auto_shake_mode = "enter"
         cfg.wait_timeout_sec = 20.0
         cfg.target_fps = 120
         cfg.detector_mode = AUTO
-    if cfg.detector_mode not in PROFILE_LABEL:
-        cfg.detector_mode = AUTO
-    cfg.save(SETTINGS)
+    clean_config(cfg)
+    try:
+        cfg.save(SETTINGS)
+    except Exception:
+        pass
     return cfg
+
+
+def clean_ui(d):
+    """Drop interface settings of the wrong type (they would stop the app from opening)."""
+    kinds = {"theme": str, "speed": str, "style": str, "topmost": bool, "debug": bool, "webhook_url": str,
+             "webhook_every": int, "webhook_shot": bool, "webhook_crash": bool, "geometry": str,
+             "equip_names": dict, "custom_art": dict, "custom_bg": dict, "appraise": dict}
+    for k, t in kinds.items():
+        if k in d and type(d[k]) is not t:
+            del d[k]
+    for k in ("equip_names", "custom_art", "custom_bg"):
+        if k in d:
+            d[k] = {a: b for a, b in d[k].items() if isinstance(b, str)}
+    for k in ("appraise", "confirm", "watch"):
+        p = d.get("appraise", {}).get(k)
+        if p is not None and not (isinstance(p, list) and len(p) == 2
+                                  and all(isinstance(q, (int, float)) for q in p)):
+            del d["appraise"][k]
+    if not re.fullmatch(r"\d+x\d+([+-]-?\d+){2}", d.get("geometry", "")):
+        d.pop("geometry", None)
+    for k, ok, dflt in (("theme", THEMES, DEFAULT_THEME), ("speed", SPEEDS, "Medium"),
+                        ("style", CONTROL_STYLES, "Balanced")):
+        if d.get(k) not in ok:
+            d[k] = dflt
+    d.setdefault("topmost", True)
+    d.setdefault("debug", True)
+    return d
 
 
 def load_ui():
@@ -301,20 +367,16 @@ def load_ui():
         d["ui_v"] = 6
         d["debug"] = True
     renamed = {"Furry UwU": "Furry", "Furry Pastel": "Furry"}
-    d["theme"] = renamed.get(d["theme"], d["theme"])
+    if isinstance(d["theme"], str):
+        d["theme"] = renamed.get(d["theme"], d["theme"])
     for key in ("custom_art", "custom_bg"):
-        m = d.get(key) or {}
+        m = d.get(key)
+        m = m if isinstance(m, dict) else {}
         for old, new in renamed.items():
             if old in m and new not in m:
                 m[new] = m[old]
         d[key] = {k: v for k, v in m.items() if k not in renamed}
-    if d["theme"] not in THEMES:
-        d["theme"] = DEFAULT_THEME
-    if d["style"] not in CONTROL_STYLES:
-        d["style"] = "Balanced"
-    if d["speed"] not in SPEEDS:
-        d["speed"] = "Medium"
-    return d
+    return clean_ui(d)
 
 
 def save_ui(d):
@@ -462,6 +524,8 @@ class App:
         ctk.set_appearance_mode(C["mode"])
 
         self.root = ctk.CTk(fg_color=C["bg"])
+        # a timer of a widget that was just closed makes Tk open a modal "Application Error" window
+        self.root.tk.createcommand("tkerror", lambda *m: "")
         self.root.title(f"{APP_NAME} v{VERSION}  \u00b7  Fisch Macro  \u00b7  by {AUTHOR}")
         self.root.geometry(self.ui.get("geometry") or "1000x780")
         self.root.minsize(940, 720)
@@ -473,6 +537,12 @@ class App:
         self.appr_win = None
         self.started_at = None
         self.starting = 0
+        self._count_id = None          # the pending countdown step
+        self._equip_pending = False
+        self._equip_eng = None
+        self._equip_th = None
+        self._session = False          # a fishing session is on (cleared by stop / self-finish)
+        self._session_c0 = 0           # catches when it began
         self.preview = False
         self.page = "Home"
         self.rebuilding = False
@@ -587,12 +657,20 @@ class App:
     def switch(self, parent, label, get, set_, sub=None):
         r = self.row(parent, label, sub)
         var = tk.BooleanVar(value=bool(get()))
+        self.switch_vars.append((var, get))
 
         def cb():
             set_(var.get())
             self.save()
+            self.sync_switches()
         ctk.CTkSwitch(r, text="", variable=var, command=cb, progress_color=C["accent"],
                       fg_color=C["card2_h"], width=46).pack(side="right")
+
+    def sync_switches(self):
+        """The same setting can have a switch on Home and one in Tuning: show the same thing."""
+        for var, get in self.switch_vars:
+            if var.get() != bool(get()):
+                var.set(bool(get()))
 
     def save(self):
         try:
@@ -608,6 +686,9 @@ class App:
         try:
             self.logbox.configure(state="normal")
             self.logbox.insert("end", line)
+            extra = int(self.logbox.index("end-1c").split(".")[0]) - 501
+            if extra > 0:
+                self.logbox.delete("1.0", f"{extra + 1}.0")
             self.logbox.see("end")
             self.logbox.configure(state="disabled")
         except Exception:
@@ -617,6 +698,7 @@ class App:
     def build(self):
         root = self.root
         self.cam = self.cam_clock = None
+        self.switch_vars = []
         self.panel = None
         root.grid_columnconfigure(1, weight=1)
         root.grid_rowconfigure(0, weight=1)
@@ -870,6 +952,7 @@ class App:
         def pc_cb():
             self.cfg.perfect_cast = pcv.get()
             self.save()
+            self.sync_switches()
             self.log("Perfect cast " + ("on" if pcv.get() else "off"))
         ctk.CTkSwitch(qr, text="Perfect cast", variable=pcv, command=pc_cb, progress_color=C["accent"],
                       fg_color=C["card2_h"], text_color=C["text"], font=F(12)).pack(side="right")
@@ -878,6 +961,7 @@ class App:
         def ae_cb():
             self.cfg.auto_equip = aev.get()
             self.save()
+            self.sync_switches()
             self.log("Auto-equip " + ("on" if aev.get() else "off"))
         ctk.CTkSwitch(qr, text="Auto-equip", variable=aev, command=ae_cb, progress_color=C["accent"],
                       fg_color=C["card2_h"], text_color=C["text"], font=F(12)).pack(side="right", padx=(0, 14))
@@ -886,10 +970,13 @@ class App:
         def lp_cb():
             self.cfg.low_perf = lpv.get()
             self.save()
+            self.sync_switches()
             self.log("Low-end PC mode " + ("on: lighter scanning, no animations, no debug files"
                                           if lpv.get() else "off") + (" (applies on next start)" if self.bot.is_running else ""))
         ctk.CTkSwitch(qr, text="Low-end PC", variable=lpv, command=lp_cb, progress_color=C["accent"],
                       fg_color=C["card2_h"], text_color=C["text"], font=F(12)).pack(side="right", padx=(0, 14))
+        self.switch_vars += [(pcv, lambda: self.cfg.perfect_cast), (aev, lambda: self.cfg.auto_equip),
+                             (lpv, lambda: self.cfg.low_perf)]
         er = ctk.CTkFrame(quick, fg_color="transparent")
         er.pack(fill="x", padx=16, pady=(0, 6))
         ctk.CTkLabel(er, text="EQUIP", text_color=C["muted"], font=F(10, "bold")).pack(side="left", padx=(0, 9))
@@ -1206,6 +1293,7 @@ class App:
         self.cfg.detector_mode = mode
         if mode == "halibut_harpoon":
             self.cfg.halibut_auto_crit = True        # chase the (!) harpoon marks by default
+            self.sync_switches()
         note = ""
         self.cfg.expected_bar_width = 0.0
         if is_preset(mode):
@@ -1309,7 +1397,7 @@ class App:
                             hover_color=C["accent_h"], text_color=C["accent_t"], font=F(14, "bold"))
 
         def done(why):
-            self.root.after(0, lambda: btn.configure(text="\u25B6  Start appraising"))
+            self.root.after(0, lambda: btn.winfo_exists() and btn.configure(text="\u25B6  Start appraising"))
 
         def toggle():
             if self.appraiser is not None and self.appraiser.running:
@@ -1318,11 +1406,12 @@ class App:
             if not cfg.get("appraise"):
                 prog.configure(text="Set the Appraise button first.", text_color=C["red"])
                 return
-            if self.bot.is_running:
-                self.stop()
+            self.stop()                    # fishing, a countdown or an equip: never both at once
             try:
-                cfg["count"] = max(1, int(nv.get()))
-                cfg["delay"] = max(0.8, float(dv.get()))
+                n, d = max(1, int(nv.get())), max(0.8, float(dv.get()))
+                if not 0.8 <= float(dv.get() or 0) + 0.8 <= 3600:
+                    raise ValueError
+                cfg["count"], cfg["delay"] = n, d
             except ValueError:
                 prog.configure(text="Count and seconds must be numbers.", text_color=C["red"])
                 return
@@ -1364,6 +1453,9 @@ class App:
         bad = sum(1 for st, _ in rows if st == "bad")
         self.log("Setup check: " + ("all good" if not bad else f"{bad} problem(s) - see Setup page"))
 
+    EXPORT_UI = ("theme", "speed", "style", "topmost", "debug", "equip_names", "webhook_every",
+                 "webhook_shot", "webhook_crash")
+
     def export_settings(self):
         path = filedialog.asksaveasfilename(parent=self.root, title="Export settings",
                                             defaultextension=".json", initialfile="dexterity_settings.json",
@@ -1372,8 +1464,7 @@ class App:
             return
         from dataclasses import asdict
         ui = {k: v for k, v in self.ui.items()
-              if k in ("theme", "speed", "style", "topmost", "debug", "equip_names", "webhook_every",
-                       "webhook_shot")}
+              if k in self.EXPORT_UI}
         data = {"dexterity": VERSION, "engine": asdict(self.cfg), "ui": ui}
         try:
             Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -1388,25 +1479,27 @@ class App:
             return
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
-            eng = data.get("engine", {})
+            if not isinstance(data, dict) or not (isinstance(data.get("engine"), dict)
+                                                  or isinstance(data.get("ui"), dict)):
+                raise ValueError("It isn't a Dexterity settings file.")
+            before = replace(self.cfg)
+            eng = data.get("engine") if isinstance(data.get("engine"), dict) else {}
             valid = AppConfig.__dataclass_fields__.keys()
             for k, v in eng.items():
                 if k in valid and k not in ("roi", "tutorial_seen"):
                     cur = getattr(self.cfg, k)
                     if cur is None or isinstance(v, type(cur)) or (isinstance(cur, float) and isinstance(v, int)):
                         setattr(self.cfg, k, v)
-            if self.cfg.detector_mode not in PROFILE_LABEL:
-                self.cfg.detector_mode = AUTO
-            for k, v in (data.get("ui") or {}).items():
-                if k == "theme" and v not in THEMES:
-                    continue
-                if k != "webhook_url":
-                    self.ui[k] = v
+            clean_config(self.cfg, before)
+            new = data.get("ui") if isinstance(data.get("ui"), dict) else {}
+            if not (isinstance(new.get("theme"), str) and new["theme"] in THEMES):
+                new.pop("theme", None)
+            clean_ui(self.ui)
+            self.ui.update({k: v for k, v in clean_ui({**self.ui, **new}).items() if k in self.EXPORT_UI})
         except Exception as e:
             messagebox.showerror("Import failed", f"That file couldn't be read.\n{e}", parent=self.root)
             return
-        if self.bot.is_running:
-            self.stop()
+        self.stop()
         self.save()
         self.bot = self.make_bot()
         self.log(f"Settings imported from {Path(path).name}")
@@ -1440,7 +1533,7 @@ class App:
     def set_debug(self, v):
         self.ui["debug"] = v
         if isinstance(self.bot, FischEngine):
-            self.bot.debug_dir = DEBUG_DIR if v else None
+            self.bot.debug_dir = self.bot._debug_home = DEBUG_DIR if v else None
 
     def reset_roi(self):
         self.cfg.roi = RoiConfig()
@@ -1497,14 +1590,17 @@ class App:
                 if force:
                     self.root.after(0, lambda: self.log("Webhook sent."))
             except Exception as e:
-                msg = str(e)
+                # some errors quote the address (it is a secret): only show safe ones
+                msg = f"HTTP {e.code}" if hasattr(e, "code") else (
+                    "that URL isn't valid" if isinstance(e, (ValueError, http.client.InvalidURL)) else
+                    "no answer from Discord" if isinstance(e, OSError) else type(e).__name__)
                 self.root.after(0, lambda: self.log(f"Webhook failed: {msg}"))
         threading.Thread(target=work, daemon=True).start()
 
     def _webhook_summary(self, tel, header):
         lost = getattr(tel, "lost", 0)
         el = (time.time() - self.started_at) if self.started_at else 0
-        rate = int(tel.catches / (el / 3600)) if el > 60 else 0
+        rate = int(max(0, tel.catches - self._session_c0) / (el / 3600)) if el > 60 else 0
         hh, rem = divmod(int(el), 3600)
         return (f"**{header}**\nCaught: **{tel.catches}**   Got away: {lost}\n"
                 f"Per hour: {rate}   Runtime: {hh}:{rem // 60:02d}\n"
@@ -1519,8 +1615,8 @@ class App:
         try:
             from PIL import Image
             im = Image.open(path).convert("RGBA")
+            im.thumbnail((512, 512))                 # first: cutting a full-size photo takes minutes
             im = _cut_white_bg(im)
-            im.thumbnail((512, 512))
             CUSTOM_DIR.mkdir(parents=True, exist_ok=True)
             safe = "".join(ch for ch in self.ui["theme"] if ch.isalnum()) or "theme"
             dest = CUSTOM_DIR / f"{safe}.png"
@@ -1530,6 +1626,7 @@ class App:
             return
         CUSTOM_ART[self.ui["theme"]] = str(dest)
         _ART_CACHE.clear()
+        self.__dict__.pop("_sprites", None)          # same file name, new picture
         self.ui["custom_art"] = dict(CUSTOM_ART)
         self.save()
         self.log("Theme image set.")
@@ -1593,7 +1690,7 @@ class App:
 
     # ----------------------------------------------------------------- run control
     def toggle(self):
-        if self.bot.is_running or self.starting:
+        if self.starting or self._equip_pending or (self.bot.is_running and not self.preview):
             self.stop()
         else:
             self.start()
@@ -1603,50 +1700,57 @@ class App:
             messagebox.showwarning("Roblox not found", "Open Fisch in Roblox first.", parent=self.root)
             return
         self.save()
-        if self.bot.is_running:
-            self.bot.stop()
-        self.preview = False
+        self.stop()                    # preview, an old countdown or an old equip
+        if self.appraiser is not None:
+            self.appraiser.stop()
         self.starting = 3
         self.countdown()
 
     def countdown(self):
+        self._count_id = None
         if not self.starting:
             return
         if self.starting > 1:
             self.status.configure(text=f"Starting in {self.starting - 1}...  Equip your rod!",
                                   text_color=C["amber"])
             self.starting -= 1
-            self.root.after(1000, self.countdown)
+            self._count_id = self.root.after(1000, self.countdown)
+            return
+        if self._equip_th is not None and self._equip_th.is_alive():
+            self._count_id = self.root.after(100, self.countdown)      # cancelled equip still winding down
             return
         self.starting = 0
+        self._session, self._session_c0 = True, self.bot.get_telemetry().catches
         self.root.attributes("-topmost", False)
         self.started_at = time.time()
         if self.cfg.auto_equip and self.cfg.detector_mode not in FISCH_ENGINE_MODES and IS_WIN:
             # the special-rod engine has no equip step of its own: do it once, then start
+            eng = self._equip_eng = FischEngine(self.cfg, None)
+
             def equip_then_start():
                 try:
                     rect = find_roblox_client_rect()
                     if rect:
                         import mss
-                        eng = FischEngine(self.cfg, None)
                         with mss.mss() as sct:
                             eng._equip_from_bag(rect, sct)
-                            time.sleep(0.4)
                             # the bag only equips it: take it out of slot 1 like the Auto engine does
-                            eng._ensure_rod(sct, rect, equip_first=False)
+                            if eng._sleep(0.4):
+                                eng._ensure_rod(sct, rect, equip_first=False)
                 except Exception as e:
                     msg = str(e)
                     self.root.after(0, lambda: self.log(f"Auto-equip failed: {msg}"))
 
                 def go():
-                    if self._equip_pending:            # not cancelled with F7 meanwhile
+                    if self._equip_pending and self._equip_eng is eng:   # not cancelled with F7 meanwhile
                         self._equip_pending = False
                         self.bot.start(preview_only=False)
                         self.log("Started.")
                 self.root.after(0, go)
             self._equip_pending = True
             self.log(f"Equipping {self.cfg.equip_rod}...")
-            threading.Thread(target=equip_then_start, daemon=True).start()
+            self._equip_th = threading.Thread(target=equip_then_start, daemon=True)
+            self._equip_th.start()
             return
         self.bot.start(preview_only=False)
         self.log("Started.")
@@ -1655,8 +1759,7 @@ class App:
         if self.bot.is_running and self.preview:
             self.stop()
             return
-        if self.bot.is_running:
-            self.stop()
+        self.stop()                    # also cancels a countdown / equip
         self.preview = True
         self.started_at = None
         self.bot.start(preview_only=True)
@@ -1664,17 +1767,35 @@ class App:
 
     def stop(self):
         self.starting = 0
+        if self._count_id is not None:
+            self.root.after_cancel(self._count_id)
+            self._count_id = None
         self._equip_pending = False
+        if self._equip_eng is not None:
+            self._equip_eng._stop.set()               # stop typing / clicking in the bag too
+            self._equip_eng = None
         if self.bot.is_running:
             was_fishing = not self.preview
             self.bot.stop()
             self.log("Stopped.")
-            if was_fishing and self.ui.get("webhook_url"):
-                try:
-                    self.send_webhook(self._webhook_summary(self.bot.get_telemetry(), "Session ended"))
-                except Exception:
-                    pass
+            if was_fishing:
+                self._send_summary()
+        self._session = False
         self.preview = False
+        self.root.attributes("-topmost", self.ui["topmost"])
+
+    def _send_summary(self):
+        if self.ui.get("webhook_url"):
+            try:
+                self.send_webhook(self._webhook_summary(self.bot.get_telemetry(), "Session ended"))
+            except Exception:
+                pass
+
+    def _finished_by_itself(self):
+        """The bot ended without Stop (max catches, time limit, error): same clean-up as Stop."""
+        self._session = False
+        self.log("Finished: " + (self.bot.get_telemetry().message or "stopped"))
+        self._send_summary()
         self.root.attributes("-topmost", self.ui["topmost"])
 
     def test_cast(self):
@@ -1938,9 +2059,11 @@ class App:
             custom = (self.ui.get("custom_bg") or {}).get(self.ui["theme"])
             bgname = C["flavor"].get("feed_bg", "night_bg.png")
             for f in ([Path(custom)] if custom else []) + [d / bgname for d in ASSET_DIRS]:
-                if f.exists():
+                try:
                     src = Image.open(f).convert("RGB")
                     break
+                except Exception:                    # missing or damaged: next one
+                    continue
             if src is None:
                 return None
             sw, sh = src.size
@@ -2137,7 +2260,7 @@ class App:
             hidden = self.root.state() == "iconic"
         except Exception:
             pass
-        if not self.rebuilding and not hidden:
+        if not self.rebuilding:          # minimised too: the webhook triggers live in here
             try:
                 self._tick_ui()
             except Exception:
@@ -2145,8 +2268,8 @@ class App:
         self.root.after(250 if hidden else (110 if low else 40), self.tick)
 
     def _tick_ui(self):
+        running = self.bot.is_running        # before the numbers, so the last catch is counted
         tel = self.bot.get_telemetry()
-        running = self.bot.is_running
         st = tel.state if running else BotState.STOPPED
         name = STATE_TEXT.get(st, str(st))
         col = {BotState.REELING: C["green"], BotState.WAITING: C["amber"], BotState.CASTING: C["accent"],
@@ -2155,6 +2278,9 @@ class App:
         fl = C["flavor"]
         if self.starting:
             pass
+        elif self._equip_pending:
+            self.show_val("status", self.status, text=f"Equipping {self.cfg.equip_rod}...  F7 = stop",
+                          text_color=C["amber"])
         elif not running:
             self.show_val("status", self.status, text="Ready.  Equip your rod and press F6.",
                           text_color=C["muted"])
@@ -2179,7 +2305,8 @@ class App:
                 self.catch_times.append(time.time())
                 self._last_catch_t = time.time()
                 every = int(self.ui.get("webhook_every", 10) or 10)
-                if self.ui.get("webhook_url") and tel.catches % every == 0 and not self.preview:
+                if self.ui.get("webhook_url") and tel.catches // every > self.last_catches // every \
+                        and not self.preview:
                     self.send_webhook(self._webhook_summary(tel, f"{tel.catches} catches!"))
             self.last_catches = tel.catches
         if lost != self.last_lost:
@@ -2192,7 +2319,7 @@ class App:
         self.show_val("s_c", self.stat["catches"], text=str(tel.catches))
         self.show_val("s_l", self.stat["lost"], text=str(lost))
         self.show_val("s_t", self.stat["runtime"], text=f"{hh}:{mm:02d}:{ss:02d}")
-        self.show_val("s_r", self.stat["rate"], text=str(int(tel.catches / (el / 3600))) if el > 60 else "0")
+        self.show_val("s_r", self.stat["rate"], text=str(int(max(0, tel.catches - self._session_c0) / (el / 3600))) if el > 60 else "0")
         self.show_val("fps", self.fps_lbl, text="")
         pcs = getattr(tel, "perfect_casts", 0)
         self.show_val("c_pc", self.chip["pc"], text=str(pcs) if self.cfg.perfect_cast or pcs else "off")
@@ -2204,7 +2331,7 @@ class App:
         self.show_val("c_fps", self.chip["fps"], text=f"{tel.fps:.0f} fps" if running else "-")
         if self.page == "Home":
             self.draw_spark()
-        active = running or self.starting
+        active = running or self.starting or self._equip_pending
         stop_mode = active and not self.preview
         self.show_val("mainbtn", self.main_btn,
                       text=(fl.get("stop", "\u25A0   STOP") + "  (F7)") if stop_mode else fl.get("start", "\u25B6   START") + "  (F6)",
@@ -2212,7 +2339,7 @@ class App:
                       hover_color=C["red_h"] if stop_mode else C["accent_h"],
                       text_color=C["red_t"] if stop_mode else C["accent_t"])
         self.show_val("prevbtn", self.prev_btn, fg_color=C["sel"] if self.preview and running else C["card2"])
-        if self.page == "Home":
+        if self.page == "Home" and self.root.state() != "iconic":
             self.draw_viz(tel, running)
         if getattr(self, "panel", None) is not None:
             self._draw_panel()
@@ -2243,6 +2370,8 @@ class App:
                           text_color=C["green"] if hour >= 6 else C["text"])
             self.show_val("nightsub", self.night_sub,
                           text="6 AM - SHIFT SURVIVED" if hour >= 6 else f"Night {1 + int(el // 3600)}")
+        if self._session and not running and not self._equip_pending:
+            self._finished_by_itself()
         now = time.time()
         if now - self._roblox_t > 1.0:
             self._roblox_t = now
@@ -2273,6 +2402,10 @@ class App:
 
     def close(self):
         try:
+            if self.appraiser is not None:
+                self.appraiser.stop()
+            if self._equip_eng is not None:
+                self._equip_eng._stop.set()
             self.bot.stop()
         except Exception:
             pass
