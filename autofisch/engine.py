@@ -226,9 +226,39 @@ class FischEngine:
         threading.Thread(target=work, daemon=True).start()
 
     @staticmethod
+    def _progress_row(img: np.ndarray, y: int, x0: int, x1: int, gap: int):
+        """Read one row as the progress bar: (fill or None, True when an edge proves it)."""
+        if y - gap < 0 or y + 2 >= img.shape[0]:
+            return None, False
+        row = img[y, x0:x1, :3].astype(np.int16)
+        n = row.shape[0]
+        k = max(2, n // 40)
+        ref_l, ref_r = np.median(row[:k], axis=0), np.median(row[-k:], axis=0)
+        diff = float(np.abs(ref_l - ref_r).sum())
+        if diff >= 150 and ref_l.sum() > ref_r.sum():
+            # part filled: ONE sharp step, the left colour before it and the right one after.
+            # nearest colour, not "differs from the right end": the empty part is see-through
+            left = np.abs(row - ref_l).sum(axis=1) < np.abs(row - ref_r).sum(axis=1)
+            fill = int(left.sum())
+            if float((left == (np.arange(n) < fill)).mean()) < 0.97:
+                return None, False
+            a, b = row[max(0, fill - 3)], row[min(n - 1, fill + 2)]
+            if float(np.abs(a - b).sum()) < 0.6 * diff:
+                return None, False
+            return fill / float(n), True
+        lum = row.mean(axis=1)
+        above = float(np.median(img[y - gap, x0:x1, :3]))
+        lo, hi = np.percentile(lum, 3), np.percentile(lum, 97)
+        if lo > 200 and hi - lo < 25 and lo - above >= 25:      # even white, scene is not
+            return 1.0, False
+        if hi < 100 and hi - lo < 50:
+            return 0.0, False
+        return None, False
+
+    @staticmethod
     def _find_progress(img: np.ndarray, vr, known_f: Optional[float]):
-        """Progress under the track, found by looking for its dark container row instead of
-        assuming a fixed offset (the offset changes with camera zoom / UI scale).
+        """Progress under the track, found by looking for the row with one sharp filled/empty
+        step instead of assuming a fixed offset (it changes with camera zoom / UI scale).
         Returns (fill 0..1 or None, offset factor used or None)."""
         try:
             ty0, ty1 = vr.track_rows
@@ -239,43 +269,31 @@ class FischEngine:
             x0, x1 = int(cx - half), int(cx + half)
             if x0 < 0 or x1 >= img.shape[1] or x1 - x0 < 20:
                 return None, None
-            f = known_f
-            if f is None:
-                best, best_f = 0.0, None
-                for ff in np.arange(0.7, 2.05, 0.05):
-                    y = int(ty1 + ff * th)
-                    if y + 1 >= img.shape[0]:
-                        break
-                    lum = img[y, x0:x1, :3].astype(np.int16).mean(axis=1)
-                    dark = float((lum < 60).mean())
-                    bright = float((lum > 190).mean())
-                    # the bar row is all near-black (empty part) or bright (fill)
-                    sc = dark + bright
-                    if sc > best + 0.01:
-                        best, best_f, best_mix = sc, float(ff), min(dark, bright)
-                if best_f is None or best < 0.85:
-                    return None, None
-                f = best_f
-                lock = best_mix >= 0.04        # saw both empty and fill: sure it's the bar
-            else:
-                lock = True
-            y = int(ty1 + f * th)
-            if y + 2 >= img.shape[0]:
-                return None, None
-            row = np.median(img[y - 1:y + 2, x0:x1, :3].astype(np.int16), axis=0)
-            lum = row.mean(axis=1)
-            n = row.shape[0]
-            k = max(3, n // 25)
-            ref_r = np.median(row[-k:], axis=0)
-            ref_l = np.median(row[:k], axis=0)
-            if float(np.abs(ref_l - ref_r).sum()) >= 60:
-                dist = np.abs(row - ref_r).sum(axis=1)
-                return float((dist >= 60).mean()), (f if lock else None)
-            if float((lum < 60).mean()) >= 0.9:
-                return 0.0, (f if lock else None)
-            if float((lum > 150).mean()) >= 0.9:
-                return 1.0, (f if lock else None)
-            return None, (f if lock else None)
+            gap = max(3, int(0.3 * th))
+            read = FischEngine._progress_row
+            if known_f is not None:
+                p, _ = read(img, int(ty1 + known_f * th), x0, x1, gap)
+                if p is not None:
+                    return p, known_f
+            full = []
+            hits = []
+            for ff in np.arange(0.7, 2.05, 0.05):
+                p, sure = read(img, int(ty1 + ff * th), x0, x1, gap)
+                if sure:
+                    # the bar is a rectangle: same fill on several rows (a slanted scene
+                    # edge moves sideways from row to row)
+                    if hits and abs(hits[-1][-1][1] - p) < 0.012 and ff - hits[-1][-1][0] < 0.06:
+                        hits[-1].append((float(ff), p))
+                    else:
+                        hits.append([(float(ff), p)])
+                elif p == 1.0:
+                    full.append(float(ff))
+            run = max(hits, key=len) if hits else []
+            if len(run) >= 3:
+                f, p = run[len(run) // 2]           # middle of the bar, not its edge
+                return p, f
+            # an all-dark row could be anything (night scene): never guess "empty"
+            return (1.0 if full else None), None
         except Exception:
             return None, None
 
@@ -819,12 +837,15 @@ class FischEngine:
                             at_right = (det.bar_right or 0) >= 0.985
                             at_left = (det.bar_left or 1) <= 0.015
                             want_right = hold != getattr(ctrl, "_controls_inverted", False)
-                            if want_right and dv < -0.02 and not at_right:
-                                self._reclick(True)
+                            # resting on the wrong wall counts too: a lost click (or flipped
+                            # controls) leaves the bar there without moving at all
+                            pinned = abs(dv) < 0.005 and (at_left if want_right else at_right) \
+                                and not (at_left and at_right)
+                            if pinned or (want_right and dv < -0.02 and not at_right) \
+                                    or (not want_right and dv > 0.02 and not at_left):
+                                self._reclick(hold)
                                 last_reclick = now
-                            elif (not want_right) and dv > 0.02 and not at_left:
-                                self._reclick(False)
-                                last_reclick = now
+                                ctrl.notify_watchdog_reclick(now, pinned)   # inverted controls
                     if len(csv_rows) < 20000:
                         csv_rows.append((round(now - reel_start, 4), det.fish_x, det.bar_left,
                                          det.bar_right, int(self._mouse_is_down), int(vr.present)))
