@@ -406,8 +406,9 @@ def bot_finishes_itself():
 @test
 def max_catches_second_session():
     cfg = fm.AppConfig(max_catches=5, detector_mode="auto"); e = eng_mod.FischEngine(cfg, None)
-    e._telemetry.catches = 5; e.start(); time.sleep(.1); c = e.get_telemetry().catches; e.stop()
-    check("limit starts over on the next start", c == 0, f"starts at {c}/5, so it stops after 1 fish")
+    # the total carries over; the limit itself counts per start (test_engine: max_catches_second_start)
+    e._telemetry.catches = 5; e.start(); time.sleep(.5); run, c = e.is_running, e.get_telemetry().catches; e.stop()
+    check("limit starts over on the next start", run and c == 5, f"running {run}, total {c}")
 
 # ================================================================ 4 webhook
 class Hook(http.server.BaseHTTPRequestHandler):
@@ -622,7 +623,7 @@ def close_running():
 @test
 def appraise():
     app = mk(); b = stub(app); n0 = len(ERRS); B = fm.ctk.CTkButton; clicks = []
-    appr_mod.move_and_click = lambda x, y: clicks.append((x, y)); appr_mod.ensure_roblox_cast_ready = lambda r: True
+    appr_mod.move_and_click = lambda x, y: clicks.append((x, y)); appr_mod.ensure_roblox_cast_ready = lambda r: True; appr_mod.is_roblox_foreground = lambda *a: True
     app.open_appraise(); w = app.appr_win; app.open_appraise(); check("opened twice = one window", app.appr_win is w); pump(app, .4)
     st = [x for x in walk(w) if isinstance(x, B) and "Start appraising" in x.cget("text")][0]
     st.invoke(); check("needs a point", app.appraiser is None and any("Set the Appraise" in t for t in texts(w)))
