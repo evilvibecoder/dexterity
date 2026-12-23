@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from .detector import detect_halibut_exclamation
+from .detector import HalibutHarpoonDetector, detect_halibut_exclamation
 
 HOLD_AFTER = 0.72          # keep covering the spot this long after the badge goes (arrows landing)
 SURE_AFTER = 3             # confirmed badges before far (!) are chased too (it's a Halibut)
@@ -22,10 +22,14 @@ SURE_AFTER = 3             # confirmed badges before far (!) are chased too (it'
 class HarpoonAim:
     def __init__(self, always_sure: bool = False) -> None:
         self.always_sure = always_sure
+        # the badge is gold only on the Pufferfish skin; default is blue, Krakenling/Mastery green
+        self._skins = HalibutHarpoonDetector() if always_sure else None
         self.confirmed = 0                 # badges confirmed this session
         self.reset()
 
     def reset(self) -> None:
+        if self._skins is not None:
+            self._skins.reset()
         self._active: Optional[float] = None
         self._pending: Optional[float] = None
         self._pending_hits = 0
@@ -40,12 +44,15 @@ class HarpoonAim:
     def active(self) -> bool:
         return self._active is not None
 
-    def look(self, strip_rgb, fish_x: Optional[float], now: float) -> None:
-        """Feed one capture of the strip above the track (same width as the track)."""
+    def look(self, strip_rgb, fish_x: Optional[float], now: float, track_rgb=None) -> None:
+        """Feed one capture of the strip above the track (same width as the track).
+        track_rgb = the track just below it (Halibut profile only: finds every skin's badge)."""
         ex = None
         try:
             if strip_rgb is not None and strip_rgb.shape[0] >= 12:
                 ex = detect_halibut_exclamation(strip_rgb, fish_x)
+            if ex is None and self._skins is not None and track_rgb is not None:
+                ex = self._skins.detect(track_rgb, strip_rgb).excl_x
         except Exception:
             ex = None
         if ex is not None:

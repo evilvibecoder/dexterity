@@ -29,6 +29,7 @@ from .win32_utils import (
     ensure_roblox_cast_ready,
     find_roblox_client_rect,
     get_primary_screen_size,
+    is_roblox_foreground,
     key_tap,
     mouse_down,
     mouse_up,
@@ -55,7 +56,7 @@ class BotTelemetry:
     roblox_found: bool = False
     detection: DetectionResult = field(default_factory=DetectionResult)
     control: Optional[ControlOutput] = None
-    message: str = "Siap. Tekan F1 untuk mulai."
+    message: str = "Ready. Press F6 to start."
 
 
 class FishingBot:
@@ -149,7 +150,7 @@ class FishingBot:
         self._set_telemetry(
             state=BotState.STOPPED,
             holding_mouse=False,
-            message="Berhenti. Tekan F1 untuk mulai lagi.",
+            message="Stopped. Press F6 to start again.",
         )
 
     def reset_catches(self) -> None:
@@ -377,7 +378,11 @@ class FishingBot:
         last_seen_fish = 0.0
         lull_real_t = 0.0          # [Dexterity] last frame with REAL Lullaby evidence
         lull_last_ang = None
+        lull_ok = False            # [Dexterity] real evidence seen while waiting for a bite
         reel_t0 = 0.0
+        session_t0 = time.perf_counter()
+        had_focus = False
+        away_t: Optional[float] = None
         confirm_frames = 0
         last_shake_time = 0.0
         fps_frames = 0
@@ -424,6 +429,40 @@ class FishingBot:
                         roi_mon["height"],
                     )
 
+                    # [Dexterity] same as the Auto engine: never click or type while Roblox is
+                    # closed / minimized, nor (option) while another window is in use
+                    if not preview_only:
+                        away = None
+                        if roblox_rect is None:
+                            away = "Roblox window not found"
+                        elif self.config.pause_when_unfocused:
+                            if is_roblox_foreground():
+                                had_focus = True
+                            elif had_focus:
+                                away = "Paused - click back into Roblox to continue"
+                        if away is not None:
+                            if away_t is None:
+                                away_t = loop_t0
+                                self._set_mouse(False)
+                            self._set_telemetry(run_id=run_id, roblox_found=roblox_rect is not None,
+                                                holding_mouse=False, message=away)
+                            if not self._sleep_interruptible(0.2, stop_ev):
+                                break
+                            continue
+                        if away_t is not None:         # back: carry on where we were
+                            gap = loop_t0 - away_t
+                            away_t = None
+                            state_entered += gap
+                            last_seen_bar += gap
+                            last_seen_fish += gap
+                            lull_real_t += gap
+                        mins = int(self.config.session_minutes or 0)
+                        if mins and state == BotState.CASTING and loop_t0 - session_t0 >= mins * 60:
+                            self._mode = "stopped"
+                            self._set_telemetry(run_id=run_id, state=BotState.STOPPED, holding_mouse=False,
+                                                message=f"Done - {mins} min session finished")
+                            break
+
                     # Frame capture + detection (in RAM only, zero disk usage).
                     # If the active detector or Halibut Auto-CRIT needs the strip above
                     # the track, capture both in ONE single fast BitBlt call!
@@ -436,7 +475,9 @@ class FishingBot:
                                 int(roi_mon["height"] * detector.above_strip_height_ratio),
                                 int(roi_mon["width"] * detector.above_strip_width_ratio),
                             )
-                            comb_top = max(0, roi_mon["top"] - strip_h)
+                            # [Dexterity] screens above the main one have negative y
+                            y_min = min(0, roblox_rect[1] if roblox_rect else roi_mon["top"])
+                            comb_top = max(y_min, roi_mon["top"] - strip_h)
                             actual_above_h = roi_mon["top"] - comb_top
                             comb_mon = {
                                 "left": roi_mon["left"],
@@ -485,13 +526,13 @@ class FishingBot:
                     if preview_only:
                         if det.fish_detected and det.bar_detected:
                             crit_tag = " + [CRIT !]" if det.excl_x is not None else ""
-                            msg = f"Preview: Bar & Ikan OK!{crit_tag}"
+                            msg = f"Preview: bar and fish found!{crit_tag}"
                         elif det.bar_detected:
-                            msg = "Preview: Bar OK, cari garis ikan..."
+                            msg = "Preview: bar found, looking for the fish..."
                         elif det.fish_detected:
-                            msg = "Preview: Ikan OK, bar belum pas (cek Profil Rod / F2)..."
+                            msg = "Preview: fish found, no bar (check the Rod preset)..."
                         else:
-                            msg = "Preview: Menunggu minigame muncul..."
+                            msg = "Preview: waiting for the minigame..."
                         self._set_telemetry(
                             run_id=run_id,
                             state=BotState.PREVIEW,
@@ -518,7 +559,9 @@ class FishingBot:
                         # Only allow manual mid-catch jump on the very first loop after
                         # pressing F1 (never right after RECAST_DELAY where a fading bar
                         # could otherwise skip casting!)
-                        if first_cycle and det.fish_detected and det.bar_detected:
+                        if first_cycle and det.fish_detected and det.bar_detected and (
+                            self.config.detector_mode != "lullaby" or det.fish_confidence >= 0.5
+                        ):
                             first_cycle = False
                             ensure_roblox_cast_ready(roblox_rect)
                             mouse_up()
@@ -572,6 +615,7 @@ class FishingBot:
                         state = BotState.WAITING
                         state_entered = time.perf_counter()
                         confirm_frames = 0
+                        lull_ok, lull_last_ang = False, None
                         last_shake_time = 0.0
                         continue
 
@@ -580,7 +624,14 @@ class FishingBot:
                         # entrance slide-in finishes before the first REELING click fires
                         if det.fish_detected and det.bar_detected:
                             confirm_frames += 1
-                            if confirm_frames >= 3:
+                            # [Dexterity] Lullaby: warm + dark scenery passes for bar + arch,
+                            # so also wait for the fish pill or a moving needle
+                            if self.config.detector_mode == "lullaby":
+                                real, lull_last_ang = self._lullaby_real(det, lull_last_ang)
+                                lull_ok = lull_ok or real
+                            if confirm_frames >= 3 and (
+                                lull_ok or self.config.detector_mode != "lullaby"
+                            ):
                                 exited_nav = self._exit_ui_navigation()
                                 if exited_nav:
                                     # Brief settle pause so Roblox finishes closing UI Nav
@@ -612,6 +663,7 @@ class FishingBot:
                                 continue
                         else:
                             confirm_frames = 0
+                            lull_ok, lull_last_ang = False, None
 
                         # Optional Auto-Shake (off by default for 100% lure rods)
                         shake_mode = self.config.auto_shake_mode
@@ -658,14 +710,14 @@ class FishingBot:
                             self._set_telemetry(
                                 run_id=run_id,
                                 state=BotState.CASTING,
-                                message="Timeout menunggu ikan, recast otomatis...",
+                                message="No bite - recasting",
                             )
                             continue
 
                         wait_label = (
-                            f"Menunggu ikan ({elapsed_wait:.1f}s)"
+                            f"Waiting for a bite ({elapsed_wait:.0f}s)"
                             if shake_mode == "off"
-                            else f"Auto-Shake [{shake_mode}] ({elapsed_wait:.1f}s)"
+                            else f"Waiting for a bite, shaking ({elapsed_wait:.0f}s)"
                         )
                         self._set_telemetry(
                             run_id=run_id,
@@ -746,12 +798,8 @@ class FishingBot:
                         # the reel never "ended". Only REAL evidence keeps it going: the fish
                         # pill actually seen, or the metronome needle actually moving.
                         if self.config.detector_mode == "lullaby":
-                            ang = det.metronome_angle if det.metronome_active else None
-                            moving = (ang is not None and lull_last_ang is not None
-                                      and abs(ang - lull_last_ang) >= 2.0)
-                            if ang is not None:
-                                lull_last_ang = ang
-                            if (det.fish_detected and det.fish_confidence >= 0.5) or moving:
+                            real, lull_last_ang = self._lullaby_real(det, lull_last_ang)
+                            if real:
                                 lull_real_t = now
                             if now - lull_real_t >= 1.5:
                                 should_end = True
@@ -781,7 +829,7 @@ class FishingBot:
                                     roblox_found=roblox_rect is not None,
                                     detection=det,
                                     control=None,
-                                    message="Menyelesaikan tangkapan...",
+                                    message="Finishing the catch...",
                                 )
                                 self._pace_loop(loop_t0)
                                 continue
@@ -879,25 +927,25 @@ class FishingBot:
                             if det.metronome_active:
                                 ang_txt = f"{det.metronome_angle:.0f}°" if det.metronome_angle is not None else "-"
                                 if ctrl.metronome_hit or ctrl.hold_mouse:
-                                    reel_msg = f"Lullaby Metronome: {ang_txt} [KLIK TARGET!] ({det.metronome_box_count} kotak)"
+                                    reel_msg = f"Lullaby Metronome: {ang_txt} [HIT!] ({det.metronome_box_count} targets)"
                                 else:
-                                    reel_msg = f"Lullaby Metronome: {ang_txt} ({det.metronome_box_count} kotak)"
+                                    reel_msg = f"Lullaby Metronome: {ang_txt} ({det.metronome_box_count} targets)"
                             elif ctrl.controls_inverted:
-                                reel_msg = "Anti-Boss: Kontrol Terbalik aktif (auto-invert)!"
+                                reel_msg = "Controls are flipped - following the flip"
                             elif ctrl.blind_tracking:
-                                reel_msg = "Anti-Boss: Bar hilang sementara (prediksi aktif)..."
+                                reel_msg = "Bar hidden - predicting where it is"
                             elif freeze_breaking:
-                                reel_msg = "Anti-Boss: Bar Freeze terdeteksi (auto-unfreeze)..."
+                                reel_msg = "Bar frozen - clicking to free it"
                             elif reclicked:
-                                reel_msg = "Re-sync klik otomatis (bar sempat stuck)..."
+                                reel_msg = "Bar was stuck - clicked again"
                             elif anomaly_rescued:
-                                reel_msg = "Anti-Anomali aktif (bar freeze/berubah warna)..."
+                                reel_msg = "Bar changed colour - still tracking"
                             elif ctrl.breaking_perfect:
-                                reel_msg = "Anti-Perfect: sengaja keluar bar sebentar..."
+                                reel_msg = "Anti-perfect: slipping off the fish briefly"
                             elif ctrl.chasing_crit:
-                                reel_msg = "Halibut CRIT (!): tahan bar sampai panah jatuh!"
+                                reel_msg = "Harpoon (!): holding the bar under it"
                             else:
-                                reel_msg = "Reeling aktif (tracking ikan)..."
+                                reel_msg = "Reeling"
                             self._set_telemetry(
                                 run_id=run_id,
                                 state=BotState.REELING,
@@ -925,7 +973,7 @@ class FishingBot:
                                     run_id=run_id,
                                     state=BotState.STOPPED,
                                     holding_mouse=False,
-                                    message=f"Target {limit}x mancing tercapai! Bot berhenti otomatis.",
+                                    message=f"Done - {limit} catches",
                                 )
                                 break
 
@@ -946,9 +994,9 @@ class FishingBot:
                             detection=det,
                             control=None,
                             message=(
-                                "Selesai! Langsung recast..."
+                                "Caught! Recasting..."
                                 if delay <= 0.01
-                                else f"Selesai! Jeda recast {delay:.2f}s..."
+                                else f"Caught! Recasting in {delay:.2f}s..."
                             ),
                         )
                         if not self._sleep_interruptible(delay, stop_ev):
@@ -970,6 +1018,16 @@ class FishingBot:
             if not preview_only:
                 self._safe_release_inputs()
             end_high_res_timer()
+
+    def _lullaby_real(self, det: DetectionResult, last_ang: Optional[float]):
+        """[Dexterity] (real Lullaby evidence this frame?, needle angle to compare with next).
+        The angle is kept until the needle is 2+ degrees away from it, so a slow needle or a
+        high frame rate (under 2 degrees per frame) still counts as moving."""
+        ang = det.metronome_angle if det.metronome_active else None
+        moving = ang is not None and last_ang is not None and abs(ang - last_ang) >= 2.0
+        if ang is not None and (moving or last_ang is None):
+            last_ang = ang
+        return (det.fish_detected and det.fish_confidence >= 0.5) or moving, last_ang
 
     def _pace_loop(self, loop_t0: float) -> None:
         target_dt = 1.0 / max(20, int(self.config.target_fps))
