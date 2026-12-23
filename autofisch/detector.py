@@ -2613,6 +2613,7 @@ class LullabyDetector(BarDetector):
         self._prev_angle: Optional[float] = None
         self._prev_angle_t: Optional[float] = None
         self._omega_dps: float = 0.0  # angular velocity in deg/sec
+        self._moved_t: Optional[float] = None
         self._lost_t: float = 0.0
         self._still_t: float = 0.0
         self._last_fish_x: Optional[float] = None
@@ -2623,6 +2624,7 @@ class LullabyDetector(BarDetector):
         self._prev_angle = None
         self._prev_angle_t = None
         self._omega_dps = 0.0
+        self._moved_t = None
         self._lost_t = 0.0
         self._still_t = 0.0
         self._last_fish_x = None
@@ -2889,10 +2891,15 @@ class LullabyDetector(BarDetector):
                         else:
                             self._still_t = 0.0
                         if 0.006 <= dt_a <= 0.18 and delta_a >= 0.3:
-                            inst_w = max(-520.0, min(520.0, (needle_deg - self._prev_angle) / dt_a))
+                            # [Dexterity] time since the angle last CHANGED: the bot sees each game
+                            # frame twice or more, and one loop's dt doubled the speed
+                            dt_w = max(dt_a, now_t - (self._moved_t or self._prev_angle_t))
+                            inst_w = max(-520.0, min(520.0, (needle_deg - self._prev_angle) / dt_w))
                             self._omega_dps = 0.50 * self._omega_dps + 0.50 * inst_w
                         elif dt_a > 0.18:
                             self._omega_dps = 0.0
+                    if self._prev_angle is None or abs(needle_deg - self._prev_angle) >= 0.3:
+                        self._moved_t = now_t
                     self._prev_angle = needle_deg
                     self._prev_angle_t = now_t
 
@@ -3082,6 +3089,11 @@ def detect_halibut_exclamation(
     min_gold = max(45, int((h * win) * 0.14))
     best_idx = int(np.argmax(sums))
     if int(sums[best_idx]) < min_gold:
+        return None
+    # [Dexterity] a badge stands alone: sand / lava / gold light is just as gold beside it
+    off = win + win // 2
+    beside = [int(sums[i]) for i in (best_idx - off, best_idx + off) if 0 <= i < len(sums)]
+    if beside and max(beside) > 0.7 * int(sums[best_idx]):
         return None
 
     # Verify a dark exclamation mark '!' exists near the horizontal center of the gold badge

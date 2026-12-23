@@ -743,12 +743,18 @@ class FischEngine:
                             sh_h = int(3.2 * th)
                             top = img_oy + ty0 - sh_h
                             if top >= 0 and tx1 - tx0 > 60:
+                                trk = None
+                                cut = sh_h - th // 4         # Halibut profile: the track too
+                                ext = th + 2 * (th // 4) if harpoon.always_sure else 0
                                 try:
-                                    strip = self._grab(sct, rx + sx + tx0, ry + top, tx1 - tx0, sh_h)
+                                    strip = self._grab(sct, rx + sx + tx0, ry + top, tx1 - tx0,
+                                                       cut + ext if ext else sh_h)
+                                    if ext:
+                                        strip, trk = strip[:cut], strip[cut:]
                                 except Exception:
                                     strip = None
                                 was = harpoon.confirmed
-                                harpoon.look(strip, det.fish_x, now)
+                                harpoon.look(strip, det.fish_x, now, trk)
                                 if harpoon.confirmed > was:
                                     if harpoon.confirmed == 1:
                                         self._set(message="Halibut harpoons spotted - covering the (!)")
