@@ -44,6 +44,7 @@ from .win32_utils import (
     end_high_res_timer,
     ensure_roblox_cast_ready,
     find_roblox_client_rect,
+    find_roblox_hwnd,
     is_roblox_foreground,
     lower_roblox_graphics,
     zoom_camera_in,
@@ -86,6 +87,7 @@ class FischEngine:
         self._lock = threading.Lock()
         self._telemetry = EngineTelemetry(message="Ready")
         self._thread: Optional[threading.Thread] = None
+        self._stale: Optional[threading.Thread] = None     # thread that outlived stop()
         self._stop = threading.Event()
         self._mouse_is_down = False
         self._nav_active = False
@@ -121,6 +123,12 @@ class FischEngine:
     def start(self, preview_only: bool = False) -> None:
         if self.is_running:
             return
+        if self._stale is not None:             # a slow stop() gave up waiting: let that thread end
+            self._stale.join(timeout=10.0)      # first, or clearing _stop would bring it back to life
+            if self._stale.is_alive():
+                self._set(message="Still stopping - try again in a moment")
+                return
+            self._stale = None
         self._debug_saved = 0
         self._wait_saved = 0
         self._cast_saved = 0
@@ -138,6 +146,8 @@ class FischEngine:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+            if self._thread.is_alive():
+                self._stale = self._thread
         self._thread = None
         self._release_all()
         with self._lock:
@@ -182,7 +192,9 @@ class FischEngine:
         except Exception:
             pass
         self._mouse_is_down = False
-        if self._nav_active:
+        # only while Roblox is in front: elsewhere the key would be typed into another app and
+        # Roblox would stay in UI navigation (kept in _nav_active, so the next start knows)
+        if self._nav_active and is_roblox_foreground():
             try:
                 key_tap(NAV_KEY_MAP.get(self.config.shake_nav_key, VK_OEM_5), hold_sec=0.03)
             except Exception:
@@ -332,9 +344,11 @@ class FischEngine:
         vision_relock = None if pinion else ReelVision()
         loose_hits = 0
         session_t0 = time.perf_counter()
+        catches0 = self._telemetry.catches      # totals carry over between starts
         had_focus = False
         paused_t: Optional[float] = None
         dry_casts = 0
+        recast_msg = "Recasting..."
         item_t = -1e9
         prepped = False
         strict_w: Optional[float] = None       # last bar width the strict detector saw
@@ -370,6 +384,7 @@ class FischEngine:
         fps_n, fps_t, fps = 0, time.perf_counter(), 0.0
         bar_hist = []                 # (t, bar_center) during reel for click watchdog
         last_reclick = 0.0
+        err_t: Optional[float] = None           # since when captures have been failing
         csv_rows = []
         note_tick = 0
         frame_budget = 1.0 / max(30, int(cfg.target_fps or 120))
@@ -386,7 +401,9 @@ class FischEngine:
                 rect = find_roblox_client_rect()
                 rect_t = now
             if rect is None:
-                self._release_all()
+                self._hold(False)
+                if self._nav_active and find_roblox_hwnd() is None:
+                    self._nav_active = False    # closed (not just minimised): navigation is off again
                 self._set(roblox_found=False, message="Roblox window not found", state=state)
                 if not self._sleep(0.25):
                     break
@@ -401,14 +418,14 @@ class FischEngine:
                     if paused_t is not None:          # back in Roblox: carry on where we were
                         gap = now - paused_t
                         state_t += gap
+                        shake_last_t += gap
                         paused_t = None
                         if state == BotState.REELING:
                             last_seen = now
                 elif had_focus:
                     if paused_t is None:
                         paused_t = now
-                        self._release_all()
-                        self._mouse_is_down = False
+                        self._hold(False)
                     self._set(message="Paused - click back into Roblox to continue", roblox_found=True)
                     if not self._sleep(0.2):
                         break
@@ -421,9 +438,9 @@ class FischEngine:
                     self._set(message="Preparing the camera", roblox_found=True)
                     ensure_roblox_cast_ready(rect)
                     if getattr(cfg, "lower_graphics", False):
-                        lower_roblox_graphics(10)
+                        lower_roblox_graphics(10, self._stop.is_set)
                     if getattr(cfg, "zoom_in_start", False):
-                        zoom_camera_in(2)
+                        zoom_camera_in(2, self._stop.is_set)
                     if not self._sleep(0.3):
                         break
 
@@ -488,7 +505,7 @@ class FischEngine:
 
             # ------------------------------------------------ RECAST DELAY
             if state == BotState.RECAST_DELAY:
-                self._set(state=state, message="Caught! Recasting...")
+                self._set(state=state, message=recast_msg)
                 if not self._sleep(cfg.recast_delay_sec):
                     break
                 state, state_t = BotState.CASTING, time.perf_counter()
@@ -559,9 +576,15 @@ class FischEngine:
                             if loose_hits in (1, 40):
                                 self._save_debug(img2, "flash")
             except Exception:
+                if err_t is None:
+                    err_t = now
+                elif now - err_t > 0.15:            # blind: never keep the mouse held
+                    self._hold(False)
+                    self._set(holding_mouse=False, message="Can't read the screen - retrying")
                 if not self._sleep(0.05):
                     break
                 continue
+            err_t = None
             det = vr.det
             fps_n += 1
             if now - fps_t >= 0.5:
@@ -642,8 +665,10 @@ class FischEngine:
                 elif mode == "navigation":
                     last_shake_tap = self._nav_step(now, state_t, last_shake_tap)
                 elif mode == "click" and now - last_shake_tap >= max(0.18, cfg.shake_interval_sec):
-                    full = self._grab(sct, rx, ry, rw, rh)
-                    pos = detect_shake_button(full)
+                    try:
+                        pos = detect_shake_button(self._grab(sct, rx, ry, rw, rh))
+                    except Exception:                 # one failed capture must not end the macro
+                        pos = None
                     if pos is not None:
                         move_and_click(rx + pos[0], ry + pos[1])
                         shake_last_t = now
@@ -674,7 +699,8 @@ class FischEngine:
                 if shake_seen_t is not None and now - shake_last_t >= self.SHAKE_GONE_RECAST \
                         and not vr.present:
                     self._exit_nav()
-                    self._set(message="Instant catch / no minigame - recasting")
+                    recast_msg = "Instant catch / no minigame - recasting"
+                    dry_casts = 0                     # the rod is out and working
                     state, state_t = BotState.RECAST_DELAY, now
                     continue
 
@@ -717,9 +743,10 @@ class FischEngine:
                     self._write_csv(csv_rows)
                     self._set(holding_mouse=False, detection=DetectionResult(),
                               message="Caught!" if caught else "Fish got away")
-                    if cfg.max_catches and catches >= cfg.max_catches:
-                        self._set(message=f"Done - {catches} catches")
+                    if cfg.max_catches and catches - catches0 >= cfg.max_catches:
+                        self._set(message=f"Done - {catches - catches0} catches")
                         break
+                    recast_msg = "Caught! Recasting..." if caught else "Fish got away - recasting"
                     state, state_t = BotState.RECAST_DELAY, now
                     vision.reset()
                     continue
@@ -946,9 +973,9 @@ class FischEngine:
         bx, by, bw, bh = band_region(rw, rh)
         img = before = None
         for attempt in range(3):
-            seen = []
             if self._stop.is_set():
                 return False
+            seen = []
             for _ in range(3):                         # a few looks: UI effects can hide the outline
                 try:
                     img = self._grab(sct, rx + bx, ry + by, bw, bh)
