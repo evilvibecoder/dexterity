@@ -466,6 +466,22 @@ def perfect_cast_meter():
 
 
 @test
+def ignored_cast_is_repeated_soon():
+    """The game ignores the first click after a catch: cast again, don't sit out the 20 s wait."""
+    out = []
+    for mode in ("enter", "navigation", "click"):
+        s = quick(meter=True, needs_nav=(mode == "navigation"))
+        s.cooldown = 3.0
+        r = Rig(s, perfect_cast=True, auto_shake_mode=mode)
+        assert r.run(fish(3), vmax=75), (mode, r.tel)
+        n = sum("didn't go out" in m for m in r.messages)
+        assert n >= 1, (mode, "no quick recast", r.messages[-12:])
+        eq(s.casts, 3, mode + " casts")
+        out.append(f"{mode} {s.clock.t - 1000:.0f} s")
+    return ", ".join(out)
+
+
+@test
 def perfect_cast_no_meter():
     s = quick(meter=False)
     r = Rig(s, perfect_cast=True)

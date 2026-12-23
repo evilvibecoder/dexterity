@@ -77,6 +77,7 @@ class FischEngine:
 
     CONFIRM_FRAMES = 4          # same track, same bar size, 4 frames in a row (no fake bites)
     LOST_AFTER = 0.65           # minigame must be gone this long before the reel counts as over
+    NO_CAST_RETRY = 2.5          # s without meter, prompt or minigame = the game ignored the cast
     SHAKE_GONE_RECAST = 2.2      # s without a shake prompt after one was seen
     MAX_REEL = 90.0
 
@@ -393,6 +394,8 @@ class FischEngine:
         shake_seen_t: Optional[float] = None
         shake_last_t = 0.0
         shake_pts = []
+        meter_known = False                 # this rod shows a cast meter
+        no_meter, line_out, cast_retries = False, False, 0
         confirm_key = None
         equip_check_t = 0.0
         need_equip = False
@@ -503,6 +506,10 @@ class FischEngine:
                 if cfg.perfect_cast:
                     fill = self._perfect_cast_hold(sct, rect)
                     self._set(last_cast_fill=fill)
+                    no_meter = fill is None and meter_known
+                    meter_known = meter_known or fill is not None
+                    if fill is not None:
+                        cast_retries = 0
                     if fill is not None and fill >= 0.85:
                         with self._lock:
                             self._telemetry.perfect_casts += 1
@@ -519,6 +526,7 @@ class FischEngine:
                 confirm = 0
                 shake_seen_t, shake_last_t, last_shake_tap = None, 0.0, 0.0
                 shake_pts = []
+                line_out = False
                 continue
 
             # ------------------------------------------------ RECAST DELAY
@@ -691,6 +699,7 @@ class FischEngine:
                         pos = None
                     if pos is not None:
                         move_and_click(rx + pos[0], ry + pos[1])
+                        line_out = True
                         shake_last_t = now
                         if shake_seen_t is None:
                             shake_seen_t = now
@@ -703,6 +712,7 @@ class FischEngine:
                         full = self._grab(sct, rx, ry, rw, rh)
                         pos = detect_shake_button(full)
                         if pos is not None:
+                            line_out = True
                             shake_pts.append(pos)
                             xs = [q[0] for q in shake_pts]
                             ys = [q[1] for q in shake_pts]
@@ -722,6 +732,16 @@ class FischEngine:
                     recast_msg = "Instant catch / no minigame - recasting"
                     dry_casts = 0                     # the rod is out and working
                     state, state_t = BotState.RECAST_DELAY, now
+                    continue
+
+                # right after a catch the game sometimes ignores the cast: don't sit out the timeout
+                if no_meter and not line_out and mode in ("enter", "navigation", "click") \
+                        and cast_retries < 2 and elapsed >= self.NO_CAST_RETRY and not vr.present:
+                    self._exit_nav()
+                    cast_retries += 1
+                    no_meter = False
+                    self._set(message="That cast didn't go out - casting again")
+                    state, state_t = BotState.CASTING, now
                     continue
 
                 timeout = float(cfg.wait_timeout_sec)
@@ -903,6 +923,25 @@ class FischEngine:
             return 0.0
         return float(np.abs(a - b).mean())
 
+    def _bag_is_open(self, sct, rect, area, world: float) -> bool:
+        """After pressing 2: did the bag open, or was it open already and just closed?
+        Open = its hotbar slot is lit; closed = nothing is held and the game is bright again."""
+        rx, ry, rw, rh = rect
+        bx, by, bw, bh = band_region(rw, rh)
+        lit = 0
+        for _ in range(5):
+            try:
+                img = self._grab(sct, rx + bx, ry + by, bw, bh)
+                slot = equipped_slot(img, rw, bx, int(getattr(self.config, "hotbar_slots", 9)))
+            except Exception:
+                slot = None
+            lit = lit + 1 if slot is not None else 0     # twice in a row: not one that is fading out
+            if lit >= 2:
+                return True
+            if not self._sleep(0.15):
+                return False
+        return float(self._bag_patch(sct, rect, *area).mean()) < 1.1 * world
+
     def _equip_from_bag(self, rect, sct=None) -> bool:
         """Key 2 opens the Equipment Bag; type the rod into its search, click Equip, close it.
         Every step is checked on screen; if typing doesn't show up, nothing is equipped
@@ -923,16 +962,26 @@ class FischEngine:
             sx, sy = self.BAG_SEARCH
             ex, ey = self.BAG_FIRST_EQUIP
             PANEL = (0.45, 0.45, 0.40, 0.30)               # middle of the rod cards
+            WORLD = (0.50, 0.77, 0.40, 0.08)               # the game below the bag: dimmed while it is open
             ensure_roblox_cast_ready(rect)
-            closed_ref = self._bag_patch(sct, rect, *PANEL)
-            key_tap(0x32, hold_sec=0.03)                   # 2 = Equipment Bag
             opened = False
-            for _ in range(12):                            # wait (up to ~2.4 s) for it to appear
-                if not self._sleep(0.2):
-                    return False
-                if self._diff(self._bag_patch(sct, rect, *PANEL), closed_ref) > 12:
+            for _press in range(2):
+                closed_ref = self._bag_patch(sct, rect, *PANEL)
+                world = float(self._bag_patch(sct, rect, *WORLD).mean())
+                key_tap(0x32, hold_sec=0.03)               # 2 = Equipment Bag
+                changed = False
+                for _ in range(12):                        # wait (up to ~2.4 s) for it to appear
+                    if not self._sleep(0.2):
+                        return False
+                    if self._diff(self._bag_patch(sct, rect, *PANEL), closed_ref) > 12:
+                        changed = True
+                        break
+                if not changed:
+                    break
+                if self._bag_is_open(sct, rect, WORLD, world):
                     opened = True
                     break
+                # it was open already and that press closed it: press once more
             if not opened:
                 self._set(message="Equipment Bag didn't open - equip the rod yourself")
                 return False

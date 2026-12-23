@@ -84,7 +84,7 @@ class Game:
                  held=1, owned=(), current="Flimsy Rod", noise=0):
         self.ck = Clock(); self.w, self.h = size; self.bg, self.opens = bg, opens
         self.open, self.pend, self.swallow, self.closes = bag_open, None, swallow, closes
-        self.focus, self.text, self.held, self.cur = False, "", held, current
+        self.focus, self.text, self.held, self.cur = False, "", 2 if bag_open else held, current
         self.owned = list(owned) + RODS
         self.leaked, self.keys, self.clicks, self.log, self.noise = [], [], [], [], noise
         self.rng = np.random.default_rng(1); self.ck.hooks.append(self.step)
@@ -93,7 +93,9 @@ class Game:
         self.eng = E.FischEngine(c); self.eng._stop = Stop(self.ck); self.eng._grab = self.grab
         self.rect = (0, 0, self.w, self.h)
     def step(self, t):
-        if self.pend and t >= self.pend[0]: self.open = self.pend[1]; self.pend = None
+        if self.pend and t >= self.pend[0]:
+            self.open = self.pend[1]; self.pend = None
+            self.held = 2 if self.open else None       # as in the real game
         if self.stop_at and t >= self.stop_at: self.eng._stop.set()
     def shown(self): return [r for r in self.owned if self.text in r.lower()]
     def note(self, e):
@@ -126,7 +128,8 @@ class Game:
             im[max(0, int(fy0 * self.h) - y):max(0, int(fy1 * self.h) - y),
                max(0, int(fx0 * self.w) - x):max(0, int(fx1 * self.w) - x)] = v
         if self.open:
-            rect(.2, .2, .8, .8, 25)
+            im //= 2                                   # the game is dimmed behind the bag
+            rect(.2, .2, .8, .7, 25)
             for i, _ in enumerate(self.shown()[:6]):
                 rect(.25 + .1 * i, .35, .33 + .1 * i, .68, 120)
             for i in range(len(self.text)): rect(.571 + .005 * i, .238, .574 + .005 * i, .252, 230)
@@ -158,6 +161,15 @@ def bag_normal_path_every_preset():
 def bag_never_opens():
     g = Game(opens=None); r = g.equip("zeus")
     assert not r and g.cur == "Flimsy Rod" and not g.leaked and g.keys == [0x32], (r, g.log)
+
+@test
+def bag_already_open_still_gets_the_right_rod():
+    for hide in (False, True):                         # also when the hotbar outline can't be read
+        g = Game(bag_open=True, owned=["Zeus Rod"]); g.text = ""
+        if hide:
+            old = g.grab
+            g.eng._grab = lambda s, x, y, w, h: np.zeros((h, w, 3), np.uint8) if y > g.h * .85 else old(s, x, y, w, h)
+        assert g.equip("zeus") and g.cur == "Zeus Rod" and not g.open and not g.leaked, (hide, g.cur, g.open, g.leaked)
 
 @test
 def bag_slow_to_open_2s():
