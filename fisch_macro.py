@@ -396,18 +396,83 @@ def save_ui(d):
 # ---------------------------------------------------------------------------------------------
 # In-window dropdown (no OS menu -> never closes by itself, works while topmost)
 # ---------------------------------------------------------------------------------------------
+def rrect_points(x0, y0, x1, y1, r):
+    """Points of a rounded rectangle for create_polygon(..., smooth=True)."""
+    r = max(0, min(r, (x1 - x0) / 2, (y1 - y0) / 2))
+    return [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1,
+            x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+
+
+def nav_icon(name, color, size=18):
+    """Sidebar icon drawn in one colour; all the same size, so the page names line up."""
+    key = ("nav", name, color, size)
+    if key in _ART_CACHE:
+        return _ART_CACHE[key]
+    try:
+        from PIL import Image, ImageDraw
+        n = 192                                   # drawn big, scaled down smoothly
+        im = Image.new("RGBA", (n, n), _rgb(color) + (0,))
+        d = ImageDraw.Draw(im)
+        ink, w = _rgb(color) + (255,), 18
+
+        def line(*pts):
+            d.line(pts, fill=ink, width=w, joint="curve")
+            for x, y in (pts[0], pts[-1]):
+                d.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=ink)
+
+        def ring(x, y, rad):
+            d.ellipse((x - rad, y - rad, x + rad, y + rad), outline=ink, width=w)
+        if name == "Home":
+            line((22, 98), (96, 28), (170, 98))
+            line((44, 90), (44, 166), (148, 166), (148, 90))
+            line((96, 166), (96, 122))
+        elif name == "Setup":
+            ring(96, 96, 78)
+            line((60, 98), (86, 124), (134, 72))
+        elif name == "Tuning":
+            for y, x in ((44, 126), (96, 66), (148, 116)):
+                line((24, y), (x - 34, y)) if x - 34 > 30 else None
+                line((x + 34, y), (168, y))
+                ring(x, y, 24)
+        elif name == "Log":
+            for y in (44, 96, 148):
+                d.ellipse((18, y - 13, 44, y + 13), fill=ink)
+                line((76, y), (168, y))
+        else:                                     # Credits
+            pts = []
+            for q in range(10):
+                a, rad = -math.pi / 2 + q * math.pi / 5, 82 if q % 2 == 0 else 38
+                pts.append((96 + rad * math.cos(a), 102 + rad * math.sin(a)))
+            line(*pts, pts[0], pts[1])
+        im = im.resize((size * 4, size * 4), Image.LANCZOS)
+        _ART_CACHE[key] = ctk.CTkImage(light_image=im, dark_image=im, size=(size, size))
+    except Exception:
+        _ART_CACHE[key] = None
+    return _ART_CACHE[key]
+
+
 class Select(ctk.CTkFrame):
+    """Dropdown inside the window. The list is one canvas, so long lists open at once."""
     _open = None
+    ROW = 32
 
     def __init__(self, master, values, value, command, width=260, height=34):
         super().__init__(master, fg_color="transparent", width=width, height=height)
         self.values, self.value, self.command = list(values), value, command
         self.btn = ctk.CTkButton(self, text=self._label(value), anchor="w", width=width, height=height,
-                                 corner_radius=max(6, C["radius"] - 4), fg_color=C["card2"],
+                                 corner_radius=max(6, C["radius"] - 4) if C["radius"] else 0, fg_color=C["card2"],
                                  hover_color=C["card2_h"], text_color=C["text"], border_width=1,
-                                 border_color=C["border"], font=F(12), command=self.toggle)
+                                 border_color=C["border"], font=F(11 if C["font"] == "Consolas" else 12),
+                                 command=self.toggle)
         self.btn.pack(fill="x")
+        self.arrow = ctk.CTkLabel(self.btn, text="\u25BE", width=14, height=16, font=F(16),
+                                  text_color=C["text"], fg_color=C["card2"])
+        self.arrow.place(relx=1.0, x=-12, rely=0.5, anchor="e")
+        self.arrow.bind("<Button-1>", lambda e: self.toggle())
+        self.btn.bind("<Enter>", lambda e: self.arrow.configure(fg_color=C["card2_h"]), add="+")
+        self.btn.bind("<Leave>", lambda e: self.arrow.configure(fg_color=C["card2"]), add="+")
         self.popup = None
+        self.shown = []
 
     @staticmethod
     def _label(v):
@@ -415,7 +480,7 @@ class Select(ctk.CTkFrame):
 
     def set(self, v):
         self.value = v
-        self.btn.configure(text=self._label(v) + "   \u25BE")
+        self.btn.configure(text=self._label(v))
 
     def toggle(self):
         if Select._open is self:
@@ -427,24 +492,43 @@ class Select(ctk.CTkFrame):
         if Select._open is not None:
             Select._open.close()
         root = self.winfo_toplevel()
-        scale = ctk.ScalingTracker.get_widget_scaling(self)
+        root.update_idletasks()                          # its real width, even right after a page change
+        scale = self._sc = ctk.ScalingTracker.get_widget_scaling(self)
         w = max(200, int(self.winfo_width() / scale))
         pop = ctk.CTkFrame(root, width=w, fg_color=C["card"], corner_radius=max(8, C["radius"] - 2),
-                           border_width=1, border_color=C["border"])
-        inner = pop
-        long_list = len(self.values) > 9
+                           border_width=1, border_color=C["accent"])
         if len(self.values) > 12:
-            ent = ctk.CTkEntry(pop, placeholder_text="\U0001F50D  Type a rod name...", height=30,
-                               fg_color=C["card2"], border_color=C["border"], text_color=C["text"],
-                               placeholder_text_color=C["muted"], font=F(12))
-            ent.pack(fill="x", padx=8, pady=(8, 2))
+            sr = ctk.CTkFrame(pop, fg_color="transparent")
+            sr.pack(fill="x", padx=8, pady=(8, 2))
+            ctk.CTkLabel(sr, text="Find", text_color=C["muted"], font=F(11)).pack(side="left", padx=(6, 8))
+            ent = ctk.CTkEntry(sr, height=30, fg_color=C["card2"], border_color=C["border"],
+                               text_color=C["text"], font=F(12))
+            ent.pack(side="left", fill="x", expand=True)
             ent.bind("<KeyRelease>", lambda e: self._fill(ent.get()))
             self.root_focus = ent
+        rows = min(9, len(self.values))
+        long_list = len(self.values) > 9
+        body = ctk.CTkFrame(pop, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=5, pady=5)
+        self._cw = int((w - 12 - (16 if long_list else 0)) * scale)
+        self._rh = int(self.ROW * scale)
+        c = self.list = tk.Canvas(body, width=self._cw, height=rows * self._rh, bg=C["card"],
+                                  highlightthickness=0, bd=0, cursor="hand2", yscrollincrement=self._rh)
+        c.pack(side="left", fill="both", expand=True)
         if long_list:
-            inner = ctk.CTkScrollableFrame(pop, width=w - 30, height=9 * 32, fg_color=C["card"])
-            inner.pack(fill="both", expand=True, padx=3, pady=3)
-        self._inner, self._popw, self._pop = inner, w, pop
+            bar = ctk.CTkScrollbar(body, command=c.yview, width=14, height=rows * self.ROW,
+                                   fg_color="transparent", button_color=C["card2_h"],
+                                   button_hover_color=C["muted"])
+            bar.pack(side="right", fill="y", padx=(2, 0))
+            c.configure(yscrollcommand=bar.set)
+        c.bind("<Motion>", lambda e: self._hover(self._row_at(e.y)))
+        c.bind("<Leave>", lambda e: self._hover(None))
+        c.bind("<Button-1>", self._click)
+        c.bind("<MouseWheel>", self._scroll)
+        self._pop = pop
         self._fill("")
+        if long_list and self.value in self.shown:       # open at the chosen one
+            c.yview_moveto(max(0, self.shown.index(self.value) - rows // 2) / len(self.shown))
         pop.update_idletasks()
         x = (self.winfo_rootx() - root.winfo_rootx()) / scale
         y = (self.winfo_rooty() - root.winfo_rooty() + self.winfo_height() + 4) / scale
@@ -465,21 +549,49 @@ class Select(ctk.CTkFrame):
                 pass
 
     def _fill(self, query):
-        inner, w, pop = self._inner, self._popw, self._pop
-        for ch in list(inner.winfo_children()):
-            ch.destroy()
+        """Draw the rows that match what was typed."""
+        c, rh, sc = self.list, self._rh, self._sc
         ql = query.strip().lower()
-        shown = [v for v in self.values if ql in v.lower()] if ql else self.values
-        for v in shown:
-            sel = v == self.value
-            ctk.CTkButton(inner, text=("\u2713  " if sel else "     ") + v, anchor="w", height=30,
-                          width=w - (44 if inner is not pop else 12), corner_radius=8,
-                          fg_color=C["sel"] if sel else "transparent",
-                          hover_color=C["card2_h"], text_color=C["text"], font=F(12),
-                          command=lambda v=v: self.choose(v)).pack(fill="x", padx=5, pady=1)
-        if not shown:
-            ctk.CTkLabel(inner, text="  no match", text_color=C["muted"], font=F(11)).pack(anchor="w")
-        ctk.CTkFrame(inner, fg_color="transparent", height=3).pack()
+        self.shown = [v for v in self.values if ql in v.lower()] if ql else list(self.values)
+        self._hot = None
+        c.delete("all")
+        font = (C["font"], -max(8, round(12 * sc)))
+        for i, v in enumerate(self.shown):
+            y = i * rh
+            if v == self.value:
+                c.create_polygon(rrect_points(1, y + 1, self._cw - 1, y + rh - 1, 8 * sc), smooth=True,
+                                 fill=C["sel"], outline="")
+                c.create_text(10 * sc, y + rh / 2, anchor="w", text="\u2713", fill=C["accent"], font=font)
+            c.create_text(28 * sc, y + rh / 2, anchor="w", text=v, fill=C["text"], font=font)
+        if not self.shown:
+            c.create_text(12 * sc, rh / 2, anchor="w", text="no match", fill=C["muted"], font=font)
+        c.configure(scrollregion=(0, 0, self._cw, max(1, len(self.shown)) * rh))
+        c.yview_moveto(0)
+
+    def _row_at(self, y):
+        i = int(self.list.canvasy(y) // self._rh)
+        return i if 0 <= i < len(self.shown) else None
+
+    def _hover(self, i):
+        if i == self._hot:
+            return
+        self._hot = i
+        self.list.delete("hot")
+        if i is not None and self.shown[i] != self.value:
+            y = i * self._rh
+            self.list.create_polygon(rrect_points(1, y + 1, self._cw - 1, y + self._rh - 1, 8 * self._sc),
+                                     smooth=True, fill=C["card2_h"], outline="", tags="hot")
+            self.list.tag_lower("hot")
+
+    def _click(self, ev):
+        i = self._row_at(ev.y)
+        if i is not None:
+            self.choose(self.shown[i])
+
+    def _scroll(self, ev):
+        if len(self.shown) * self._rh > self.list.winfo_height():
+            self.list.yview_scroll(-1 if ev.delta > 0 else 1, "units")
+            self._hover(self._row_at(ev.y))
 
     def _wheel(self, ev):
         if self.popup is not None and str(ev.widget).startswith(str(self.popup)):
@@ -516,6 +628,35 @@ class Select(ctk.CTkFrame):
             Select._open = None
 
 
+class Pages(dict):
+    """The pages by name. Each one is built the first time it is needed.
+    A builder that yields can also be built piece by piece (step), without freezing the window."""
+
+    def __init__(self, frames, builders):
+        super().__init__(frames)
+        self.todo = dict(builders)
+        self._part = {}                              # pages being built: name -> running builder
+
+    def __getitem__(self, name):
+        while name in self.todo:
+            self.step(name)
+        return super().__getitem__(name)
+
+    def step(self, name):
+        """Build the next piece of a page."""
+        if name not in self._part:
+            self._part[name] = self.todo[name](super().__getitem__(name)) or iter(())
+        try:
+            next(self._part[name])
+        except StopIteration:
+            self.todo.pop(name, None)
+            del self._part[name]
+        except Exception:
+            self.todo.pop(name, None)
+            self._part.pop(name, None)
+            raise
+
+
 # ---------------------------------------------------------------------------------------------
 class App:
     def __init__(self):
@@ -536,6 +677,7 @@ class App:
         self.root.title(f"{APP_NAME} v{VERSION}  \u00b7  Fisch Macro  \u00b7  by {AUTHOR}")
         self.root.geometry(self.ui.get("geometry") or "1000x780")
         self.root.minsize(940, 720)
+        self.set_icon()
         self.root.attributes("-topmost", self.ui["topmost"])
 
         self.bot = self.make_bot()
@@ -568,6 +710,21 @@ class App:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.log(f"{APP_NAME} v{VERSION} ready. Equip your rod, then press F6.")
         self.tick()
+
+    def set_icon(self):
+        """Title bar / taskbar: the Dexterity fish instead of the toolkit's default icon."""
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+            f = next(d / "fish_mask.png" for d in ASSET_DIRS if (d / "fish_mask.png").exists())
+            fish = Image.open(f).convert("RGBA").getchannel("A").resize((210, 210), Image.LANCZOS)
+            im = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+            ImageDraw.Draw(im).rounded_rectangle((0, 0, 255, 255), 56, fill="#121826")
+            im.paste(Image.new("RGBA", (210, 210), "#22d3ee"), (23, 23), fish)
+            self._icons = [ImageTk.PhotoImage(im.resize((n, n), Image.LANCZOS)) for n in (64, 32, 16)]
+            self.root._iconbitmap_method_called = True        # or customtkinter puts its own back
+            self.root.iconphoto(True, *self._icons)
+        except Exception:
+            pass
 
     # ----------------------------------------------------------------- engine choice
     def equip_name_for(self, mode):
@@ -611,18 +768,33 @@ class App:
                              border_color=C["border"], **kw)
 
     def header(self, parent, text):
-        ctk.CTkLabel(parent, text=text, text_color=C["muted"], font=F(10, "bold")
-                     ).pack(anchor="w", padx=14, pady=(16, 4))
+        r = ctk.CTkFrame(parent, fg_color="transparent")
+        r.pack(fill="x", padx=14, pady=(18, 4))
+        ctk.CTkLabel(r, text=text, text_color=C["accent"], font=F(10, "bold"), height=16).pack(side="left")
+        tk.Frame(r, bg=C["border"], height=1).pack(side="left", fill="x", expand=True, padx=(10, 0))
 
     def row(self, parent, label, sub=None):
         r = ctk.CTkFrame(parent, fg_color="transparent")
-        r.pack(fill="x", padx=14, pady=5)
+        r.pack(fill="x", padx=14, pady=6)
         left = ctk.CTkFrame(r, fg_color="transparent")
         left.pack(side="left", fill="x", expand=True)
-        ctk.CTkLabel(left, text=label, text_color=C["text"], font=F(12)).pack(anchor="w")
+        ctk.CTkLabel(left, text=label, text_color=C["text"], font=F(12), height=20).pack(anchor="w")
         if sub:
-            ctk.CTkLabel(left, text=sub, text_color=C["muted"], font=F(10)).pack(anchor="w")
+            ctk.CTkLabel(left, text=sub, text_color=C["muted"], font=F(10), height=16).pack(anchor="w")
         return r
+
+    def scroll(self, parent, **kw):
+        kw.setdefault("border_width", 1)
+        return ctk.CTkScrollableFrame(parent, fg_color=C["card"], corner_radius=C["radius"],
+                                      border_color=C["border"], scrollbar_button_color=C["card2_h"],
+                                      scrollbar_button_hover_color=C["muted"], **kw)
+
+    def switch_widget(self, parent, text, var, cmd):
+        off = blend(C["card2"], C["text"], 0.22)
+        knob = "#ffffff" if C["mode"] == "dark" else blend(C["muted"], C["text"], 0.35)   # seen on white
+        return ctk.CTkSwitch(parent, text=text, variable=var, command=cmd, switch_width=38, switch_height=20,
+                             border_width=0, fg_color=off, progress_color=C["accent"], button_color=knob,
+                             button_hover_color=knob, text_color=C["text"], font=F(12))
 
     def select(self, parent, label, values, current, cmd, sub=None, width=260):
         r = self.row(parent, label, sub)
@@ -670,8 +842,9 @@ class App:
             set_(var.get())
             self.save()
             self.sync_switches()
-        ctk.CTkSwitch(r, text="", variable=var, command=cb, progress_color=C["accent"],
-                      fg_color=C["card2_h"], width=46).pack(side="right")
+        sw = self.switch_widget(r, "", var, cb)
+        sw.configure(width=38)
+        sw.pack(side="right")
 
     def sync_switches(self):
         """The same setting can have a switch on Home and one in Tuning: show the same thing."""
@@ -686,13 +859,19 @@ class App:
             pass
         save_ui(self.ui)
 
+    def _log_insert(self, line):
+        stamp, _, msg = line.partition("] ")
+        tag = "good" if msg.startswith("Catch #") else "bad" if msg.startswith("Fish got away") else ()
+        self.logbox.insert("end", stamp + "] ", "time")
+        self.logbox.insert("end", msg, tag)
+
     def log(self, msg):
         line = time.strftime("[%H:%M:%S] ") + msg + "\n"
         self.log_lines.append(line)
         del self.log_lines[:-500]
         try:
             self.logbox.configure(state="normal")
-            self.logbox.insert("end", line)
+            self._log_insert(line)
             extra = int(self.logbox.index("end-1c").split(".")[0]) - 501
             if extra > 0:
                 self.logbox.delete("1.0", f"{extra + 1}.0")
@@ -734,11 +913,11 @@ class App:
         ctk.CTkLabel(words, text=fl.get("tag", f"AUTO FISH  v{VERSION}"), font=F(10, "bold"),
                      text_color=C["muted"]).pack(anchor="w")
         self.nav = {}
-        icons = {"Home": "\u2302", "Setup": "\u2714", "Tuning": "\u2699", "Log": "\u2630", "Credits": "\u2605"}
+        icons = ("Home", "Setup", "Tuning", "Log", "Credits")
         if not fl.get("cam_map"):
             ctk.CTkFrame(side, fg_color=C["border"], height=1).pack(fill="x", padx=18, pady=(16, 10))
-        for name, icon in (icons.items() if not fl.get("cam_map") else ()):
-            b = ctk.CTkButton(side, text=f"  {icon}    {name}", anchor="w", height=40,
+        for name in (icons if not fl.get("cam_map") else ()):
+            b = ctk.CTkButton(side, text=f"   {name}", image=nav_icon(name, C["text"]), anchor="w", height=40,
                               corner_radius=max(8, C["radius"] - 4), fg_color="transparent",
                               hover_color=C["card2"], text_color=C["text"], font=F(13, "bold"),
                               command=lambda n=name: self.show(n))
@@ -777,15 +956,28 @@ class App:
 
         self.content = ctk.CTkFrame(root, fg_color=C["bg"], corner_radius=0)
         self.content.grid(row=0, column=1, sticky="nsew")
-        self.pages = {n: ctk.CTkFrame(self.content, fg_color=C["bg"], corner_radius=0) for n in icons}
-        self.build_home(self.pages["Home"])
-        self.build_setup(self.pages["Setup"])
-        self.build_tuning(self.pages["Tuning"])
-        self.build_log(self.pages["Log"])
-        self.build_credits(self.pages["Credits"])
+        self.logbox = self.check_lbl = self.report_box = None      # made with their pages
+        self._viz_key = None
+        self.pages = Pages({n: ctk.CTkFrame(self.content, fg_color=C["bg"], corner_radius=0) for n in icons},
+                           {"Home": self.build_home, "Setup": self.build_setup, "Tuning": self.build_tuning,
+                            "Log": self.build_log, "Credits": self.build_credits})
+        self.pages["Home"]
         self.build_hud()
         self._shown = {}
         self.show(self.page)
+        self.root.after(500, lambda p=self.pages: self._build_ahead(p))
+
+    def _build_ahead(self, pages):
+        """Build the other pages one by one while nothing is going on, so they open at once."""
+        if pages is not self.pages or not pages.todo:
+            return
+        busy = self.bot.is_running or self.starting or self._equip_pending
+        if not busy:
+            try:
+                pages.step(next(iter(pages.todo)))
+            except Exception:
+                pass
+        self.root.after(1000 if busy else 30, lambda: self._build_ahead(pages))
 
     # ----------------------------------------------------------------- security-cam sidebar
     CAMS = (("Home", "01", "OFFICE"), ("Setup", "02", "SETUP"), ("Tuning", "03", "TUNING"),
@@ -860,8 +1052,9 @@ class App:
             f.pack_forget()
         self.pages[name].pack(fill="both", expand=True, padx=24, pady=20)
         for n, b in self.nav.items():
-            b.configure(fg_color=C["sel"] if n == name else "transparent",
-                        text_color=C["accent"] if n == name else C["text"])
+            col = C["accent"] if n == name else C["text"]
+            b.configure(fg_color=C["sel"] if n == name else "transparent", text_color=col,
+                        image=nav_icon(n, col))
         if getattr(self, "cam", None) is not None and C["flavor"].get("cam_map"):
             try:
                 self._draw_cam_map()
@@ -905,7 +1098,7 @@ class App:
         for i, (key, name, col) in enumerate(spec):
             c = self.card(stats)
             c.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 5, 0 if i == 3 else 5))
-            stats.grid_columnconfigure(i, weight=1)
+            stats.grid_columnconfigure(i, weight=1, uniform="stat")
             head = ctk.CTkFrame(c, fg_color="transparent")
             head.pack(fill="x", padx=14, pady=(12, 0))
             ctk.CTkLabel(head, text="\u25CF", text_color=col, font=F(12)).pack(side="left")
@@ -928,7 +1121,7 @@ class App:
         self.viz_info = ctk.CTkLabel(hdr, text="", text_color=C["muted"], font=ctk.CTkFont("Consolas", 11))
         self.viz_info.pack(side="right")
         feed = C["flavor"].get("feed")
-        self.viz = tk.Canvas(viz, height=196 if feed else 104,
+        self.viz = tk.Canvas(viz, height=196 if feed else 128,
                              bg=blend(C["card"], "#000000", 0.4) if crt else C["card"], highlightthickness=0, bd=0)
         self._feed_img = None
         self._feed_size = None
@@ -949,9 +1142,11 @@ class App:
         quick.pack(fill="x", pady=8)
         qr = ctk.CTkFrame(quick, fg_color="transparent")
         qr.pack(fill="x", padx=16, pady=(12, 6))
-        ctk.CTkLabel(qr, text="ROD", text_color=C["muted"], font=F(10, "bold")).pack(side="left", padx=(0, 14))
+        ctk.CTkLabel(qr, text="ROD", text_color=C["muted"], font=F(10, "bold"), width=46, anchor="w"
+                     ).pack(side="left", padx=(0, 6))
+        fw = 232 if C["font"] == "Consolas" else 266          # wide letters: leave room for the switches
         self.rod_sel = Select(qr, list(ROD_PROFILES), PROFILE_LABEL[self.cfg.detector_mode],
-                              self.set_rod, width=280)
+                              self.set_rod, width=fw)
         self.rod_sel.set(PROFILE_LABEL[self.cfg.detector_mode])
         self.rod_sel.pack(side="left")
         pcv = tk.BooleanVar(value=bool(self.cfg.perfect_cast))
@@ -961,8 +1156,7 @@ class App:
             self.save()
             self.sync_switches()
             self.log("Perfect cast " + ("on" if pcv.get() else "off"))
-        ctk.CTkSwitch(qr, text="Perfect cast", variable=pcv, command=pc_cb, progress_color=C["accent"],
-                      fg_color=C["card2_h"], text_color=C["text"], font=F(12)).pack(side="right")
+        self.switch_widget(qr, "Perfect cast", pcv, pc_cb).pack(side="right")
         aev = tk.BooleanVar(value=bool(self.cfg.auto_equip))
 
         def ae_cb():
@@ -970,8 +1164,7 @@ class App:
             self.save()
             self.sync_switches()
             self.log("Auto-equip " + ("on" if aev.get() else "off"))
-        ctk.CTkSwitch(qr, text="Auto-equip", variable=aev, command=ae_cb, progress_color=C["accent"],
-                      fg_color=C["card2_h"], text_color=C["text"], font=F(12)).pack(side="right", padx=(0, 14))
+        self.switch_widget(qr, "Auto-equip", aev, ae_cb).pack(side="right", padx=(0, 14))
         lpv = tk.BooleanVar(value=bool(self.cfg.low_perf))
 
         def lp_cb():
@@ -980,13 +1173,13 @@ class App:
             self.sync_switches()
             self.log("Low-end PC mode " + ("on: lighter scanning, no animations, no debug files"
                                           if lpv.get() else "off") + (" (applies on next start)" if self.bot.is_running else ""))
-        ctk.CTkSwitch(qr, text="Low-end PC", variable=lpv, command=lp_cb, progress_color=C["accent"],
-                      fg_color=C["card2_h"], text_color=C["text"], font=F(12)).pack(side="right", padx=(0, 14))
+        self.switch_widget(qr, "Low-end PC", lpv, lp_cb).pack(side="right", padx=(0, 14))
         self.switch_vars += [(pcv, lambda: self.cfg.perfect_cast), (aev, lambda: self.cfg.auto_equip),
                              (lpv, lambda: self.cfg.low_perf)]
         er = ctk.CTkFrame(quick, fg_color="transparent")
         er.pack(fill="x", padx=16, pady=(0, 6))
-        ctk.CTkLabel(er, text="EQUIP", text_color=C["muted"], font=F(10, "bold")).pack(side="left", padx=(0, 9))
+        ctk.CTkLabel(er, text="EQUIP", text_color=C["muted"], font=F(10, "bold"), width=46, anchor="w"
+                     ).pack(side="left", padx=(0, 6))
         self.apply_equip_name(self.cfg.detector_mode, self.equip_name_for(self.cfg.detector_mode))
         self.equip_var = tk.StringVar(value=self.cfg.equip_rod)
         self._equip_sync = False
@@ -997,7 +1190,8 @@ class App:
             self.apply_equip_name(self.cfg.detector_mode, self.equip_var.get().strip())
             self.save()
         self.equip_var.trace_add("write", on_equip)
-        ctk.CTkEntry(er, textvariable=self.equip_var, width=280, fg_color=C["card2"], border_color=C["border"],
+        ctk.CTkEntry(er, textvariable=self.equip_var, width=fw, height=32,
+                     corner_radius=max(6, C["radius"] - 4) if C["radius"] else 0, border_width=1, fg_color=C["card2"], border_color=C["border"],
                      text_color=C["text"], font=F(12)).pack(side="left")
         ctk.CTkLabel(er, text="rod for this preset (Auto-equip)",
                      text_color=C["muted"], font=F(10)).pack(side="left", padx=(12, 0))
@@ -1058,8 +1252,7 @@ class App:
     # ----------------------------------------------------------------- Setup
     def build_setup(self, page):
         self.page_title(page, "Setup", "Three steps and you're fishing.")
-        f = ctk.CTkScrollableFrame(page, fg_color=C["card"], corner_radius=C["radius"],
-                                   border_width=1, border_color=C["border"])
+        f = self.scroll(page)
         f.pack(fill="both", expand=True)
         steps = (("1", "Open Fisch", "Stand at the water. Windowed or fullscreen both work."),
                  ("2", "Equip your rod", "Hold the rod yourself before pressing Start."),
@@ -1067,19 +1260,23 @@ class App:
         for num, head, text in steps:
             r = ctk.CTkFrame(f, fg_color=C["card2"], corner_radius=C["radius"] - 2)
             r.pack(fill="x", padx=10, pady=6)
-            ctk.CTkLabel(r, text=num, width=42, height=42, corner_radius=21, fg_color=C["accent"],
-                         text_color=C["accent_t"], font=F(17, "bold")).pack(side="left", padx=12, pady=12)
+            dot = ctk.CTkFrame(r, width=36, height=36, corner_radius=18, fg_color=C["accent"])
+            dot.pack(side="left", padx=14, pady=12)
+            ctk.CTkLabel(dot, text=num, width=16, height=20, text_color=C["accent_t"], fg_color="transparent",
+                         font=F(16, "bold")).place(relx=0.5, rely=0.5, anchor="center")
             col = ctk.CTkFrame(r, fg_color="transparent")
             col.pack(side="left", fill="x", expand=True)
-            ctk.CTkLabel(col, text=head, text_color=C["text"], font=F(14, "bold")).pack(anchor="w")
-            ctk.CTkLabel(col, text=text, text_color=C["muted"], font=F(11), justify="left",
+            ctk.CTkLabel(col, text=head, text_color=C["text"], font=F(14, "bold"), height=22).pack(anchor="w")
+            ctk.CTkLabel(col, text=text, text_color=C["muted"], font=F(11), justify="left", height=18,
                          wraplength=560).pack(anchor="w")
+        yield
         self.header(f, "CHECK")
+        self._shown.pop("check", None)
         self.check_lbl = ctk.CTkLabel(f, text="", text_color=C["text"], font=F(12), anchor="w")
         self.check_lbl.pack(fill="x", padx=14)
         self.button(f, "Run setup check  (window size, scaling, screen capture)",
                     self.run_setup_check).pack(fill="x", padx=14, pady=(6, 3))
-        self.report_box = ctk.CTkFrame(f, fg_color="transparent")
+        self.report_box = ctk.CTkFrame(f, fg_color="transparent", height=1)
         self.report_box.pack(fill="x", padx=14)
         self.header(f, "RECOMMENDED GAME SETTINGS")
         ctk.CTkLabel(f, text=("\u2022 Roblox app (not the browser), any size from 1280x720 up\n"
@@ -1088,6 +1285,7 @@ class App:
                               "\u2022 HDR off in Windows if the setup check says capture is black\n"
                               "\u2022 Stand still at the water facing it, rod in slot 1"),
                      text_color=C["muted"], font=F(11), justify="left").pack(anchor="w", padx=14)
+        yield
         self.header(f, "TEST")
         for txt, cmd in (("Test cast  (your character should cast)", self.test_cast),
                          ("Test shake  (presses Enter in Roblox)", self.test_shake),
@@ -1101,8 +1299,7 @@ class App:
     # ----------------------------------------------------------------- Tuning
     def build_tuning(self, page):
         self.page_title(page, "Tuning", "Defaults are tested - change only if something is off.")
-        f = ctk.CTkScrollableFrame(page, fg_color=C["card"], corner_radius=C["radius"],
-                                   border_width=1, border_color=C["border"])
+        f = self.scroll(page)
         f.pack(fill="both", expand=True)
         self.header(f, "GENERAL")
         self.select(f, "Speed", list(SPEEDS), self.ui["speed"], self.set_speed,
@@ -1110,11 +1307,13 @@ class App:
         self.select(f, "Shake", list(SHAKE_MODES),
                     SHAKE_LABEL.get(self.cfg.auto_shake_mode, "Enter (recommended)"), self.set_shake,
                     sub="Enter just presses Enter - no UI navigation")
+        yield
         self.slider(f, "Max wait for a bite", "wait_timeout_sec", 4, 60, 56, lambda v: f"{v:.0f} s",
                     sub="Recasts after this long. Raise it for slow-lure rods.")
         self.slider(f, "Stop after N catches", "max_catches", 0, 500, 500,
                     lambda v: "never" if int(v) == 0 else f"{int(v)}")
         self.header(f, "THEME IMAGE")
+        yield
         r = self.row(f, "Picture for this theme", "Any PNG/JPG/GIF you have - shown in the sidebar and Credits")
         ctk.CTkButton(r, text="Reset", width=70, fg_color=C["card2"], hover_color=C["card2_h"],
                       text_color=C["text"], font=F(12), command=self.reset_art).pack(side="right")
@@ -1138,6 +1337,7 @@ class App:
         wv.trace_add("write", on_url)
         ctk.CTkEntry(r, textvariable=wv, width=260, fg_color=C["card2"], border_color=C["border"],
                      text_color=C["text"], font=F(11), show="\u2022").pack(side="right")
+        yield
         r = self.row(f, "Send every N catches", "Also sends a summary when you stop")
         ev_ = tk.StringVar(value=str(self.ui.get("webhook_every", 10)))
 
@@ -1157,35 +1357,42 @@ class App:
                       text_color=C["text"], font=F(12), border_width=1, border_color=C["border"],
                       command=lambda: self.send_webhook("Test from Dexterity - webhook works!", force=True)
                       ).pack(side="right")
+        yield
         self.header(f, "AUTO EQUIP")
         self.switch(f, "Auto-equip rod", lambda: self.cfg.auto_equip,
                     lambda v: setattr(self.cfg, "auto_equip", v),
                     sub="On start: opens the Equipment Bag (key 2), searches the rod and equips it")
         self.row(f, "Which rod", "Set it in the EQUIP box on Home - each Rod preset remembers its own rod")
+        yield
         self.header(f, "PERFECT CAST")
         self.switch(f, "Perfect cast", lambda: self.cfg.perfect_cast,
                     lambda v: setattr(self.cfg, "perfect_cast", v),
                     sub="Holds the cast and lets go at the top of the power meter")
         self.slider(f, "Release point", "perfect_cast_target", 0.80, 0.99, 19, lambda v: f"{int(v * 100)}%",
                     sub="Lower it if casts land late, raise it if they land early")
+        yield
         self.header(f, "REEL CONTROL")
         self.select(f, "Style", list(CONTROL_STYLES), self.ui["style"], self.set_style)
         self.slider(f, "Responsiveness (kp)", "kp", 0.8, 6.0, 52, lambda v: f"{v:.2f}")
+        yield
         self.slider(f, "Braking (kd)", "kd", 0.05, 1.2, 46, lambda v: f"{v:.2f}")
         self.slider(f, "Follow fish speed", "fish_vel_weight", 0.0, 1.2, 24, lambda v: f"{v:.2f}")
         self.header(f, "OPTIONS")
+        yield
         self.switch(f, "Low-end PC mode", lambda: self.cfg.low_perf,
                     lambda v: setattr(self.cfg, "low_perf", v),
                     sub="Lighter screen scanning, no animations, no debug screenshots")
         self.switch(f, "Anti-perfect catch", lambda: self.cfg.avoid_perfect_catch,
                     lambda v: setattr(self.cfg, "avoid_perfect_catch", v), sub="Slip off the fish once per catch")
         self.switch(f, "Keep this window on top", lambda: self.ui["topmost"], self.set_topmost)
+        yield
         self.switch(f, "Save debug snapshots", lambda: self.ui.get("debug", True), self.set_debug,
                     sub="Saves a few minigame frames to fisch_debug\\v6 to help fix problems")
         self.header(f, "EASE OF USE")
         self.switch(f, "Pause when you leave Roblox", lambda: self.cfg.pause_when_unfocused,
                     lambda v: setattr(self.cfg, "pause_when_unfocused", v),
                     sub="Lets go of the mouse while you use another window; carries on when you click back")
+        yield
         self.slider(f, "Re-check the rod after N dry casts", "unstick_after", 0, 10, 10,
                     lambda v: "off" if int(v) == 0 else f"{int(v)} casts",
                     sub="No bite that many times in a row: makes sure the rod is still held (re-equips with Auto-equip)")
@@ -1195,11 +1402,13 @@ class App:
         self.switch(f, "Use a hotbar item every few minutes", lambda: self.cfg.timed_item,
                     lambda v: setattr(self.cfg, "timed_item", v),
                     sub="Totem, sundial, bait crate... - holds it, clicks once, then takes the rod back")
+        yield
         self.entry(f, "Item hotbar slot", "timed_item_key", sub="3-9 (1 is the rod, 2 is the Equipment Bag)")
         self.slider(f, "Use it every", "timed_item_every_min", 1, 60, 59, lambda v: f"{int(v)} min")
         self.switch(f, "Lower Roblox graphics on start", lambda: self.cfg.lower_graphics,
                     lambda v: setattr(self.cfg, "lower_graphics", v),
                     sub="Presses Shift+F10 a few times (needs Graphics Mode: Manual) - smoother on low-end PCs")
+        yield
         self.switch(f, "Zoom the camera in on start", lambda: self.cfg.zoom_in_start,
                     lambda v: setattr(self.cfg, "zoom_in_start", v),
                     sub="Scrolls all the way in, then a little back out, like most Fisch macros")
@@ -1207,6 +1416,7 @@ class App:
                     lambda v: self.ui.__setitem__("webhook_crash", v),
                     sub="Pings your webhook when Roblox disappears while fishing (crash / disconnect)")
         self.header(f, "SETTINGS FILE")
+        yield
         r = self.row(f, "Share or back up your settings", "Your webhook URL is never put in the file")
         ctk.CTkButton(r, text="Import...", width=90, fg_color=C["card2"], hover_color=C["card2_h"],
                       text_color=C["text"], font=F(12), command=self.import_settings).pack(side="right")
@@ -1217,6 +1427,7 @@ class App:
         self.switch(f, "Halibut Harpoon: chase the (!) harpoons", lambda: self.cfg.halibut_auto_crit,
                     lambda v: setattr(self.cfg, "halibut_auto_crit", v),
                     sub="Moves the bar under the (!) marks while keeping the fish inside")
+        yield
         self.button(f, "Reset special-rod capture box", self.reset_roi).pack(fill="x", padx=14, pady=(6, 14))
 
     def build_log(self, page):
@@ -1231,8 +1442,11 @@ class App:
                                      font=ctk.CTkFont("Consolas", 11), corner_radius=C["radius"],
                                      border_width=1, border_color=C["border"])
         self.logbox.pack(fill="both", expand=True)
+        self.logbox.tag_config("time", foreground=C["muted"])
+        self.logbox.tag_config("good", foreground=C["green"])
+        self.logbox.tag_config("bad", foreground=C["red"])
         for line in self.log_lines:
-            self.logbox.insert("end", line)
+            self._log_insert(line)
         self.logbox.see("end")
         self.logbox.configure(state="disabled")
 
@@ -1356,7 +1570,7 @@ class App:
             self.appr_win = None
             w.destroy()
         w.protocol("WM_DELETE_WINDOW", closed)
-        f = ctk.CTkScrollableFrame(w, fg_color=C["card"], corner_radius=C["radius"])
+        f = self.scroll(w, border_width=0)
         f.pack(fill="both", expand=True, padx=12, pady=12)
         ctk.CTkLabel(f, text="Auto Appraise  (Appraise Anywhere gamepass)", text_color=C["text"],
                      font=F(15, "bold")).pack(anchor="w", padx=10, pady=(8, 2))
@@ -1455,6 +1669,7 @@ class App:
         tick()
 
     def run_setup_check(self):
+        self.pages["Setup"]                          # the report goes on that page
         for ch in list(self.report_box.winfo_children()):
             ch.destroy()
         try:
@@ -1533,6 +1748,8 @@ class App:
         self.cfg.kp, self.cfg.kd, self.cfg.fish_vel_weight = kp, kd, fv
         self.ui["style"] = label
         for attr in ("kp", "kd", "fish_vel_weight"):
+            if attr not in self.sliders:
+                continue
             s, lbl, fmt = self.sliders[attr]
             s.set(getattr(self.cfg, attr))
             lbl.configure(text=fmt(getattr(self.cfg, attr)))
@@ -1687,21 +1904,56 @@ class App:
         self.save()
         self.root.after(20, self.rebuild)
 
+    @staticmethod
+    def _parts(tops):
+        """The controls inside old frames one by one, then the frames themselves."""
+        def inside(w):
+            for ch in reversed(w.winfo_children()):      # last first: nothing has to move up
+                if isinstance(ch, ctk.CTkFrame):
+                    yield from inside(ch)
+                elif isinstance(ch, (ctk.CTkLabel, ctk.CTkButton, ctk.CTkSwitch, ctk.CTkSlider, ctk.CTkEntry)):
+                    yield ch
+                elif isinstance(ch, (tk.Frame, tk.Canvas)):        # a scrolling page keeps its rows in here
+                    yield from inside(ch)
+        for w in tops:
+            yield from inside(w)
+        yield from tops
+
+    def _sweep(self, parts):
+        """Delete hidden old widgets for a few ms at a time, so the window never freezes."""
+        end = time.perf_counter() + 0.008
+        try:
+            for w in parts:
+                w.destroy()
+                if time.perf_counter() > end:
+                    self.root.after(12, lambda: self._sweep(parts))
+                    return
+        except tk.TclError:                  # another theme switch (or closing) already deleted them all
+            pass
+
     def rebuild(self):
         self.rebuilding = True
         if Select._open is not None:
             Select._open.close()
         apply_theme(self.ui["theme"])
-        ctk.set_appearance_mode(C["mode"])
         self.root.configure(fg_color=C["bg"])
         try:
             self.hud.destroy()
         except Exception:
             pass
+        flips = ctk.get_appearance_mode().lower() != C["mode"]
+        old = []
         for w in self.root.winfo_children():
-            w.destroy()
+            if w.winfo_manager() == "grid" and not flips:
+                w.grid_remove()                      # hide now, delete bit by bit later (it's slow)
+                old.append(w)
+            else:                                    # dark <-> light would recolour them all first
+                w.destroy()
+        ctk.set_appearance_mode(C["mode"])
         self.sliders = {}
         self.build()
+        if old:
+            self.root.after(60, lambda: self._sweep(self._parts(old)))
         self.rebuilding = False
 
     # ----------------------------------------------------------------- run control
@@ -1842,11 +2094,24 @@ class App:
     # ----------------------------------------------------------------- live view
     def draw_viz(self, tel, running):
         c = self.viz
-        c.delete("all")
         w = max(80, c.winfo_width())
+        d = tel.detection
+        live = tel.state in (BotState.REELING, BotState.PREVIEW) and (d.bar_detected or d.fish_detected)
+        if C["flavor"].get("skin") or C["flavor"].get("crt"):
+            if C["flavor"].get("skin") == "night" and not running:       # only static: half the rate
+                self._viz_skip = not getattr(self, "_viz_skip", False)
+                if self._viz_skip:
+                    return
+        else:                                        # nothing moves by itself: draw changes only
+            key = (w, bool(running), live) + ((d.bar_left, d.bar_right, d.fish_x, tel.holding_mouse,
+                                               getattr(tel, "progress", None)) if live else ())
+            if key == self._viz_key:
+                return
+            self._viz_key = key
+        c.delete("all")
         h = int(c.cget("height"))
         pad = 16
-        y0, y1 = 30, 62
+        y0, y1 = 40, 72
         r = 8
         crt = C["flavor"].get("crt")
         skin = C["flavor"].get("skin")
@@ -1872,9 +2137,8 @@ class App:
         elif skin == "rpg":
             c.create_rectangle(pad, y0, w - pad, y1, fill="#c4dc8c", outline="#0f380f", width=3)
         else:
+            self._rrect(c, pad - 1, y0 - 1, w - pad + 1, y1 + 1, r + 1, C["border"])
             self._rrect(c, pad, y0, w - pad, y1, r, C["track"])
-        d = tel.detection
-        live = tel.state in (BotState.REELING, BotState.PREVIEW) and (d.bar_detected or d.fish_detected)
         if not live:
             msg = ("waiting for the minigame..." if running
                    else "the minigame appears here while reeling or in Preview")
@@ -2252,10 +2516,7 @@ class App:
 
     @staticmethod
     def _rrect(c, x0, y0, x1, y1, r, fill):
-        r = max(0, min(r, (x1 - x0) / 2, (y1 - y0) / 2))
-        pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1,
-               x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
-        c.create_polygon(pts, smooth=True, fill=fill, outline="")
+        c.create_polygon(rrect_points(x0, y0, x1, y1, r), smooth=True, fill=fill, outline="")
 
     def tick(self):
         try:
@@ -2289,7 +2550,8 @@ class App:
         name = STATE_TEXT.get(st, str(st))
         col = {BotState.REELING: C["green"], BotState.WAITING: C["amber"], BotState.CASTING: C["accent"],
                BotState.RECAST_DELAY: C["green"], BotState.PREVIEW: C["accent"]}.get(st, C["muted"])
-        self.show_val("pill", self.pill, text=name.upper(), text_color=col)
+        self.show_val("pill", self.pill, text=("\u25CF  " if running else "") + name.upper(), text_color=col,
+                      fg_color=blend(C["card2"], col, 0.18) if running else C["card2"])
         fl = C["flavor"]
         if self.starting:
             pass
@@ -2400,11 +2662,12 @@ class App:
                         pass
             else:
                 self._gone_n = 0
-        self.show_val("check", self.check_lbl,
+        if self.check_lbl is not None:
+            self.show_val("check", self.check_lbl,
                       text="\u2714  Roblox window found" if self._roblox_ok else "\u2716  Roblox window not found",
                       text_color=C["green"] if self._roblox_ok else C["red"])
         if running and not self.preview:
-            self.hud_lbl.configure(text=f"\u25CF {name.upper()}   {tel.catches} caught   F7 = stop", fg=col)
+            self.show_val("hud", self.hud_lbl, text=f"\u25CF {name.upper()}   {tel.catches} caught   F7 = stop", fg=col)
             if not self.hud_on:
                 rect = find_roblox_client_rect() if IS_WIN else (0, 0, 1200, 800)
                 if rect:

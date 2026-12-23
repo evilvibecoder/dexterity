@@ -226,11 +226,16 @@ def select_widget():
             if abs(app.cfg.expected_bar_width - fm.bar_width_for(ct)) > 1e-6: check(f"bar width {lab}", False)
         elif app.cfg.expected_bar_width: check(f"bar width {lab}", False)
     check("all rods applied", True)
-    s.open(); btns = lambda: [b.cget("text") for b in walk(s._inner) if isinstance(b, fm.ctk.CTkButton)]
+    s.open(); drawn = lambda: [s.list.itemcget(i, "text") for i in s.list.find_all() if s.list.type(i) == "text"]
+    btns = lambda: [t for t in drawn() if t in fm.ROD_PROFILES]
     settext(s.root_focus, "pos"); s._fill("pos"); check("search", len(btns()) == 2, btns())
-    s._fill("zzzz"); check("no results text", "  no match" in texts(s._inner), texts(s._inner))
+    s._fill("zzzz"); check("no results text", drawn() == ["no match"], drawn())
     s._fill("x" * 5000); s._fill("[("); s._fill("")
     check("search clears", len(btns()) == len(fm.ROD_PROFILES))
+    ev = types.SimpleNamespace(y=s._rh + 5, delta=-120)
+    s._hover(s._row_at(ev.y)); check("row under the mouse lights up", len(s.list.find_withtag("hot")) == 1)
+    s._fill("pos"); want = s.shown[1]; s._click(ev); check("clicking a row picks it", s.value == want and s.popup is None, (s.value, want)); s.open()
+    s._fill("pos"); s._click(types.SimpleNamespace(y=s._rh * 5)); check("clicking below the rows does nothing", s.popup is not None); s._fill("")
     s._outside(types.SimpleNamespace(widget=s.popup)); check("click inside keeps open", s.popup is not None)
     s._outside(types.SimpleNamespace(widget=app.content)); check("click outside closes", s.popup is None and fm.Select._open is None)
     s.toggle(); s.toggle(); check("toggle closes", s.popup is None)
@@ -240,6 +245,32 @@ def select_widget():
     app.set_rod("Aurora Rod"); app.set_rod("Auto / any rod (recommended)")
     print("  note: bite wait after Aurora -> Auto:", app.cfg.wait_timeout_sec, "(preset-derived, was", w0, ")")
     kill(app)
+
+@test
+def pages_on_demand():
+    """Pages are built when first needed; everything must work before and after that."""
+    app = mk(); stub(app); n0 = len(ERRS)
+    check("only Home is built at start", set(app.pages.todo) == {"Setup", "Tuning", "Log", "Credits"}, app.pages.todo)
+    app.log("Catch #1"); app._tick_ui(); app.set_style("Aggressive (fast fish)"); app.set_rod("Kraken Rod"); app.run_setup_check()
+    T = app.pages["Tuning"]; check("Tuning shows what was set earlier", abs(app.sliders["kp"][0].get() - app.cfg.kp) < .06 and abs(app.sliders["wait_timeout_sec"][0].get() - app.cfg.wait_timeout_sec) < 1)
+    app.show("Log"); check("earlier log lines are there", "Catch #1" in app.logbox.get("1.0", "end"))
+    app._tick_ui(); check("Roblox check filled in", "Roblox window" in app.check_lbl.cget("text"), app.check_lbl.cget("text"))
+    app.bot.run = True; app.rebuild(); pump(app, 1); check("not built ahead while fishing", "Tuning" in app.pages.todo, app.pages.todo)
+    app.bot.run = False; pump(app, 4, lambda: not app.pages.todo); check("built ahead when idle", not app.pages.todo, app.pages.todo)
+    check("no errors", len(ERRS) == n0, ERRS[n0:]); kill(app)
+
+@test
+def theme_switch_cleans_up():
+    """Old widgets are deleted bit by bit after a switch; switching again meanwhile must be fine."""
+    app = mk(); stub(app); pump(app, 2, lambda: not app.pages.todo); n0 = len(ERRS)
+    count = lambda: sum(1 for _ in walk(app.root))
+    tops = lambda: len(app.root.winfo_children())
+    app.set_theme("Nord"); pump(app, 6, lambda: tops() == 3 and not app.pages.todo); base = count(); check("old widgets are gone", tops() == 3, app.root.winfo_children())
+    for name in ("Dracula", "Nord", "Furry", "Nord", "Tokyo Night", "Dracula", "Nord"):
+        app.set_theme(name); pump(app, .15)
+    pump(app, 8, lambda: tops() == 3 and not app.pages.todo)
+    check("quick switching leaves nothing behind", tops() == 3 and count() == base, (tops(), count(), base))
+    app.set_theme("Dracula"); pump(app, .12); kill(app); check("no errors, also when closing right after", len(ERRS) == n0, ERRS[n0:])
 
 SW = {"Auto-equip rod": "auto_equip", "Perfect cast": "perfect_cast", "Low-end PC mode": "low_perf",
       "Anti-perfect catch": "avoid_perfect_catch", "Pause when you leave Roblox": "pause_when_unfocused",
@@ -580,7 +611,7 @@ def odd_telemetry():
 def soak():
     import tracemalloc
     from autofisch.detector import DetectionResult as D
-    app = mk(ui={"theme": "Furry"}); b = stub(app); b.run = True; app.started_at = time.time(); ti = [0]; real = app._tick_ui; bad = []
+    app = mk(ui={"theme": "Furry"}); b = stub(app); app.pages["Log"]; b.run = True; app.started_at = time.time(); ti = [0]; real = app._tick_ui; bad = []
     def tk_():
         ti[0] += 1; i = ti[0]; b.tel.state = fm.BotState.REELING if i % 60 < 40 else fm.BotState.WAITING; b.tel.catches = i // 60; b.tel.message = "m"
         x = (i % 50) / 50; b.tel.detection = D(bar_detected=True, fish_detected=True, fish_x=x, bar_left=max(0, x - .1), bar_right=min(1, x + .1)); b.tel.progress = x

@@ -82,6 +82,11 @@ class VisionResult:
 # ------------------------------------------------------------------------------------------
 # Pill (fish marker) search
 # ------------------------------------------------------------------------------------------
+def _max3(d: np.ndarray) -> np.ndarray:
+    """d.max(axis=-1) for a colour axis; much faster than numpy's reduce over 3 items."""
+    return np.maximum(np.maximum(d[..., 0], d[..., 1]), d[..., 2])
+
+
 def find_pills(img: np.ndarray, client_w: int, client_h: int,
                x_lo: int = 0, x_hi: Optional[int] = None) -> List[Pill]:
     """Find flat-colored vertical pills in an RGB uint8 image (rows x cols x 3)."""
@@ -96,32 +101,26 @@ def find_pills(img: np.ndarray, client_w: int, client_h: int,
     sm[:, 1:-1] = sub[:, :-2] + sub[:, 1:-1] + sub[:, 2:]
     sm[:, 0] *= 3
     sm[:, -1] *= 3
-    flat = (np.abs(sm[1:] - sm[:-1]).max(axis=2) <= 3 * CONST_TOL)       # (h-1, ww)
+    flat = _max3(np.abs(sm[1:] - sm[:-1])) <= 3 * CONST_TOL              # (h-1, ww)
     ww = flat.shape[1]
     min_run = max(6, int(client_h * PILL_H_MIN))
     max_run = int(client_h * PILL_H_MAX) + 2
 
     # collect every flat vertical run whose length fits a pill: (col, end_row, length)
-    run = np.zeros(ww, np.int32)
-    segs_c, segs_e, segs_l = [], [], []
     n_rows = flat.shape[0]
-    for y in range(n_rows + 1):
-        f = flat[y] if y < n_rows else np.zeros(ww, bool)
-        ended = (~f) & (run >= min_run) & (run <= max_run)
-        if ended.any():
-            cs = np.nonzero(ended)[0]
-            segs_c.append(cs)
-            segs_e.append(np.full(cs.size, y, np.int32))   # pixel rows [y-run, y]
-            segs_l.append(run[cs].copy())
-        if y < n_rows:
-            run = np.where(f, run + 1, 0)
-    if not segs_c:
+    cols = np.zeros((ww, n_rows + 2), np.int8)              # one row per column, padded with "not flat"
+    cols[:, 1:-1] = flat.T
+    step = cols[:, 1:] != cols[:, :-1]                      # True where a run starts / has ended
+    where = np.flatnonzero(step)                            # start, end, start, end ... per column
+    if where.size == 0:
         return []
-    sc = np.concatenate(segs_c)
-    se = np.concatenate(segs_e)
-    sl = np.concatenate(segs_l)
-    order = np.lexsort((se, sc))
-    sc, se, sl = sc[order], se[order], sl[order]
+    starts, ends_ = where[0::2], where[1::2]
+    sl = ends_ - starts
+    keep = (sl >= min_run) & (sl <= max_run)
+    if not keep.any():
+        return []
+    sl = sl[keep]
+    sc, se = np.divmod(ends_[keep], n_rows + 1)             # pixel rows [end-run, end]
     smid = np.clip(se - sl // 2, 0, h - 1)
     scol = sub[smid, sc]                                                  # (k, 3)
 
@@ -208,7 +207,7 @@ def _row_edge_fraction(img: np.ndarray, y: int, c0: int, c1: int) -> float:
         return 0.0
     a = img[y - 2, c0:c1].astype(np.int16)
     b = img[y + 1, c0:c1].astype(np.int16)
-    d = np.abs(a - b).max(axis=1)
+    d = _max3(np.abs(a - b))
     t = max(3.0, 0.45 * float(np.percentile(d, 90)))
     return float((d > t).mean())
 
@@ -218,7 +217,7 @@ def _row_edge_fraction_sharp(img: np.ndarray, y: int, c0: int, c1: int) -> float
     if y <= 0 or y >= img.shape[0] or c1 - c0 < 8:
         return 0.0
     diff = img[y - 1, c0:c1].astype(np.int16) - img[y, c0:c1].astype(np.int16)
-    d = np.abs(diff).max(axis=1)
+    d = _max3(np.abs(diff))
     t = max(3.0, 0.45 * float(np.percentile(d, 90)))
     # a real edge changes in ONE direction along the row; scene texture goes both ways
     s = diff.sum(axis=1)
@@ -228,8 +227,19 @@ def _row_edge_fraction_sharp(img: np.ndarray, y: int, c0: int, c1: int) -> float
 def _column_profile(img: np.ndarray, r0: int, r1: int, c0: int, c1: int) -> np.ndarray:
     band = img[r0:r1, c0:c1]
     if band.shape[0] >= 5:
-        return np.median(band, axis=0).astype(np.float32)       # (cols, 3)
+        k = band.shape[0]                                       # the median, by sorting (faster on uint8)
+        srt = np.sort(band.reshape(k, -1).T, axis=1)            # contiguous runs of k values
+        mid = srt[:, k // 2].astype(np.float32)
+        if k % 2 == 0:
+            mid = 0.5 * (mid + srt[:, k // 2 - 1])
+        return mid.reshape(band.shape[1:]).astype(np.float32)   # (cols, 3)
     return band.mean(axis=0).astype(np.float32)
+
+
+def _sq3(v: np.ndarray) -> np.ndarray:
+    """(v ** 2).sum(axis=-1) for a colour axis, faster."""
+    a, b, c = v[..., 0], v[..., 1], v[..., 2]
+    return a * a + b * b + c * c
 
 
 def _best_segment(prof: np.ndarray, min_len: int) -> Optional[Tuple[int, int, float, float]]:
@@ -255,10 +265,10 @@ def _best_segment(prof: np.ndarray, min_len: int) -> Optional[Tuple[int, int, fl
     sb1 = s1[None, :, :] - s1[:, None, :]                     # (n+1, n+1, 3)
     sb2 = s2[None, :] - s2[:, None]
     with np.errstate(divide="ignore", invalid="ignore"):
-        sse_b = sb2 - (sb1 ** 2).sum(axis=2) / np.where(nb > 0, nb, 1)
+        sse_b = sb2 - _sq3(sb1) / np.where(nb > 0, nb, 1)
         so1 = tot1[None, None, :] - sb1
         so2 = tot2 - sb2
-        sse_o = np.where(no > 0, so2 - (so1 ** 2).sum(axis=2) / np.where(no > 0, no, 1), 0.0)
+        sse_o = np.where(no > 0, so2 - _sq3(so1) / np.where(no > 0, no, 1), 0.0)
     cost = np.where(valid, sse_b + sse_o, np.inf)
     idx = int(np.argmin(cost))
     ia, ib = divmod(idx, n + 1)

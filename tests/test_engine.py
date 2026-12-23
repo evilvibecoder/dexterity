@@ -655,24 +655,50 @@ def relock_slide_in_and_flash():
 
 @test
 def harpoon_strip_offset():
-    """The strip above the track must be grabbed from the right screen rows (img_oy)."""
+    """The strip above the track must come from the right screen rows (img_oy), and share one
+    capture with the reel: every extra capture costs ~11 ms on a real PC."""
     s = quick(slide_in=0.4, win_rate=0.5, rect=(137, 91, 1280, 720))
     s.flash = lambda t: s.phase == "reel" and 0.8 < t - s.phase_t < 1.0
     r = Rig(s)
-    got = []
+    got, grabs, last = [], [0], [None]
     orig = s.grab
     top_track = 91 + 0.857 * 720 - 21 * 720 / 1369
 
     def grab(left, top, w, h):
-        if 40 < h < 100 and w > 400 and s.phase == "reel" and s.clock.t - s.phase_t > 0.5 and h < 75:
-            got.append((top + h, left))
-        return orig(left, top, w, h)
+        im = orig(left, top, w, h)
+        if 40 < h < 75 and 400 < w < 600 and s.phase == "reel" and s.clock.t - s.phase_t > 0.5:
+            grabs[0] += 1
+        last[0] = (left, top, np.frombuffer(im.bgra, np.uint8).reshape(im.height, im.width, 4)[..., 2::-1])
+        return im
     s.grab = grab
-    assert r.run(fish(3), vmax=60), r.tel
+    import numpy as np
+    from autofisch.harpoon import HarpoonAim
+    look = HarpoonAim.look
+
+    def spy(self, strip, *a, **k):
+        if strip is not None and s.phase == "reel" and s.clock.t - s.phase_t > 0.5:
+            left, top, im = last[0]
+            h = strip.shape[0]
+            for y in range(im.shape[0] - h + 1):          # where on screen was it?
+                x = next((x for x in range(im.shape[1] - strip.shape[1] + 1)
+                          if (im[y, x:x + strip.shape[1]] == strip[0]).all()), None)
+                if x is not None and (im[y:y + h, x:x + strip.shape[1]] == strip).all() \
+                        and abs(top + y + h - top_track) <= 2.5:
+                    got.append((top + y + h, left + x))
+                    break
+            else:
+                got.append((-1, -1))
+        return look(self, strip, *a, **k)
+    HarpoonAim.look = spy
+    try:
+        assert r.run(fish(3), vmax=60), r.tel
+    finally:
+        HarpoonAim.look = look
     assert len(got) > 50, len(got)
+    assert grabs[0] <= 0.05 * len(got), f"{grabs[0]} of {len(got)} strips had their own capture"
     bad = [g for g in got if abs(g[0] - top_track) > 2.5]
     assert not bad, f"{len(bad)}/{len(got)} strips off, e.g. {bad[:3]} vs {top_track:.1f}"
-    return f"{len(got)} strips, all within 2.5 px"
+    return f"{len(got)} strips, all within 2.5 px, {grabs[0]} with their own capture"
 
 
 def run_one(name):

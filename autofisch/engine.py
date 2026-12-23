@@ -413,6 +413,8 @@ class FischEngine:
         self.debug_dir = None if low else self._debug_home
         if low:                                   # low-end PCs: 60 fps reel scan, debug off
             frame_budget = max(frame_budget, 1.0 / 60.0)
+        harp_every = 3 if low else 2              # look for harpoons every so many frames
+        strip_top = None                          # client row where the last harpoon strip began
         wait_budget = 1.0 / (24.0 if low else 45.0)   # bite detection needs only ~3 frames
 
         while not self._stop.is_set():
@@ -539,6 +541,7 @@ class FischEngine:
 
             # ------------------------------------------------ capture + vision
             seen_notes = []
+            tall, tall_y = None, 0         # one capture that also holds the rows above the reel
             try:
                 if pinion:
                     sx, sy, sw, sh = PinionVision.search_region(rw, rh)
@@ -548,14 +551,24 @@ class FischEngine:
                     else:                              # waiting / preview: only the reel area
                         b0, b1 = PinionVision.bite_band(rh), sh
                     b1 = min(sh, b1)
-                    img = self._grab(sct, rx + sx, ry + sy + b0, sw, b1 - b0)
+                    # a capture takes the same time however big it is: get the notes with it
+                    top = b0
+                    if state == BotState.REELING and b0 > 0 and (note_tick + 1) % 2 == 0:
+                        nb = vision.notes_band(rh)
+                        if nb is not None:
+                            top = max(0, min(b0, nb[0]))
+                    tall, tall_y = self._grab(sct, rx + sx, ry + sy + top, sw, b1 - top), top
+                    img = tall[b0 - top:]
                     vr, seen_notes = vision.analyze(img, rw, rh, sx, row_off=b0)
                     # notes: a separate, larger grab only every few frames (they fall slowly)
                     if state == BotState.REELING and vr.present:
                         note_tick += 1
                         nb = vision.notes_band(rh) if note_tick % 2 == 0 else None
                         if nb is not None and b0 > 0:
-                            nimg = self._grab(sct, rx + sx, ry + sy + nb[0], sw, nb[1] - nb[0])
+                            if tall_y <= nb[0] and nb[1] <= tall_y + tall.shape[0]:
+                                nimg = tall[nb[0] - tall_y:nb[1] - tall_y]
+                            else:
+                                nimg = self._grab(sct, rx + sx, ry + sy + nb[0], sw, nb[1] - nb[0])
                             seen_notes = vision.detect_notes(nimg, nb[0], rh)
                         elif b0 > 0:
                             seen_notes = None              # no fresh look this frame
@@ -564,7 +577,13 @@ class FischEngine:
                     band = vision.lock_band(rh) if state == BotState.REELING else None
                     if band is not None and band[1] - band[0] < sh:
                         b0, b1 = band[0], min(sh, band[1])
-                        img = self._grab(sct, rx + sx, ry + sy + b0, sw, b1 - b0)
+                        # a capture takes the same time however big it is: when the harpoon
+                        # check is due, get the strip above the track with it
+                        top = b0
+                        if harp_on and strip_top is not None and (harp_tick + 1) % harp_every == 0:
+                            top = max(-sy, min(b0, strip_top - sy - 4))
+                        tall, tall_y = self._grab(sct, rx + sx, ry + sy + top, sw, b1 - top), sy + top
+                        img = tall[b0 - top:]
                         vr = vision.analyze(img, rw, rh, sx, row_off=b0)
                         img_oy = sy + b0
                     else:
@@ -672,6 +691,7 @@ class FischEngine:
                     reel_start = last_seen = now
                     last_loop_t = None
                     prog_f = None
+                    strip_top = None
                     harpoon.reset()
                     dry_casts = 0
                     loose_hits = 0
@@ -804,7 +824,7 @@ class FischEngine:
                         self._set(notes_caught=notes.caught, notes_missed=notes.missed)
                     if harp_on and vr.present and det.bar_center is not None and det.fish_x is not None:
                         harp_tick += 1
-                        if harp_tick % (3 if low else 2) == 0 and vr.track_rows and vr.track_cols:
+                        if harp_tick % harp_every == 0 and vr.track_rows and vr.track_cols:
                             ty0, ty1 = vr.track_rows
                             tx0, tx1 = vr.track_cols
                             th = max(4, ty1 - ty0 + 1)
@@ -814,9 +834,15 @@ class FischEngine:
                                 trk = None
                                 cut = sh_h - th // 4         # Halibut profile: the track too
                                 ext = th + 2 * (th // 4) if harpoon.always_sure else 0
+                                rows = cut + ext if ext else sh_h
+                                strip_top = top
                                 try:
-                                    strip = self._grab(sct, rx + sx + tx0, ry + top, tx1 - tx0,
-                                                       cut + ext if ext else sh_h)
+                                    if tall is not None and tall_y <= top \
+                                            and top + rows <= tall_y + tall.shape[0]:
+                                        strip = np.ascontiguousarray(
+                                            tall[top - tall_y:top - tall_y + rows, tx0:tx1])
+                                    else:
+                                        strip = self._grab(sct, rx + sx + tx0, ry + top, tx1 - tx0, rows)
                                     if ext:
                                         strip, trk = strip[:cut], strip[cut:]
                                 except Exception:
