@@ -25,6 +25,13 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+# The windowed exe has no console, so these are None and any library that prints a warning would
+# crash the app (customtkinter does when its fonts can't load, e.g. in a very long folder path).
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
 IS_WIN = os.name == "nt"
 if IS_WIN:
     from autofisch.win32_utils import enable_dpi_awareness
