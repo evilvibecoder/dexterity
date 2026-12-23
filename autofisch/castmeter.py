@@ -100,6 +100,16 @@ class CastMeter:
                 y += direction
             if direction < 0:
                 top = last_ok
+                # A fish name written across the tube interrupts its outline. The tube is always
+                # ~20 x as tall as wide, so a shorter one goes on above the text.
+                wide = x1 - x0 + 2
+                if bot - top < 18.0 * wide:
+                    y, run = top - 4, 0
+                    while y >= 0 and bot - y <= 21.6 * wide:
+                        run = run + 1 if ok(y) else 0
+                        if run >= 4:            # no stop here: there can be two lines of text
+                            top = y
+                        y -= 1
             else:
                 bot = last_ok + 1
         self.box = (x0, x1, top, bot)
@@ -158,4 +168,25 @@ class CastMeter:
                 miss += 1
                 if miss > 3:
                     break
+        # the "You caught ..." banner lays a soft shadow over the meter: the fill gets greyer
+        # row by row there, while its real end is one sharp step down to the empty part
+        i = n - 1 - k
+        while k >= 8 and i >= 0 and lum[i] >= 80 and lum[i] >= lum[min(n - 1, i + 3)] - 18:
+            k = n - i
+            i -= 1
+        # A fish name can lie across the fill: it goes on above the text. Only the fill makes whole
+        # rows bright (letters leave gaps, the empty part is dark).
+        if k >= 4:
+            whole = np.percentile(inner.min(axis=2), 15, axis=1) >= 130
+            i, run, gap = n - 1 - k, 0, int(max(24, 0.16 * n))
+            last = i
+            while i >= 0 and last - i <= gap:
+                run = run + 1 if whole[i] else 0
+                if run >= 6:
+                    last, k = i, n - i
+                i -= 1
+            i = n - 1 - k
+            while i >= 0 and lum[i] >= 80 and lum[i] >= lum[min(n - 1, i + 3)] - 18:
+                k = n - i
+                i -= 1
         return k / float(n)

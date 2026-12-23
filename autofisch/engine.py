@@ -34,6 +34,7 @@ from .harpoon import HarpoonAim
 from .state_machine import BotState, BotTelemetry
 from .vision import ReelVision
 from .castmeter import CastMeter
+from .steady import SteadyReel
 from .hotbar import band_region, equipped_slot
 from .pinion import CLICK_LAG, NoteTracker, PinionVision
 from .win32_utils import (
@@ -361,6 +362,9 @@ class FischEngine:
         # fresh strict detector (no lock) for when the locked band loses the bar - e.g. the
         # minigame sliding into place at the start of a reel; it re-locks on the right spot
         vision_relock = None if pinion else ReelVision()
+        # follows the reel through slashes, gifts and a see-through bar (Krampus-Kutter ...)
+        steady = None if pinion else SteadyReel()
+        proven_t = 0.0                          # when ReelVision last proved the reel itself
         loose_hits = 0
         session_t0 = time.perf_counter()
         catches0 = self._telemetry.catches      # totals carry over between starts
@@ -512,7 +516,7 @@ class FischEngine:
                     meter_known = meter_known or fill is not None
                     if fill is not None:
                         cast_retries = 0
-                    if fill is not None and fill >= 0.85:
+                    if fill is not None and fill >= 0.96:
                         with self._lock:
                             self._telemetry.perfect_casts += 1
                     if self._stop.is_set():
@@ -537,6 +541,13 @@ class FischEngine:
                 if not self._sleep(cfg.recast_delay_sec):
                     break
                 state, state_t = BotState.CASTING, time.perf_counter()
+                # some rods hook the next fish by themselves: reel it, there is nothing to cast
+                if not pinion and self._reel_showing(sct, rect):
+                    vision.reset()
+                    state = BotState.WAITING
+                    confirm, no_meter, line_out = 0, False, True
+                    shake_seen_t, shake_last_t, last_shake_tap = None, 0.0, 0.0
+                    shake_pts = []
                 continue
 
             # ------------------------------------------------ capture + vision
@@ -590,12 +601,33 @@ class FischEngine:
                         img = self._grab(sct, rx + sx, ry + sy, sw, sh)
                         vr = vision.analyze(img, rw, rh, sx)
                         img_oy = sy
-                    if state == BotState.REELING and not vr.present and band is not None \
+                    recheck = False
+                    if state == BotState.REELING and steady is not None:
+                        ro = img_oy - sy
+                        if vr.present:
+                            proven_t = now
+                        elif now - proven_t > 0.3:      # followed for long: is it still right there?
+                            recheck = True
+                            proven_t = now + 0.1        # at most every 0.4 s, a capture is slow
+                        if not vr.present or steady.odd(vr):
+                            vr0 = steady.track(img, ro, now)
+                            if vr.present:
+                                steady.learn(vr, img, ro, now)
+                            elif vr0.present:
+                                vision.hold(vr0, ro)
+                            if vr0.present:
+                                vr = vr0
+                        else:
+                            steady.learn(vr, img, ro, now)
+                    if state == BotState.REELING and (recheck or not vr.present) and band is not None \
                             and vision_relock is not None:
                         img3 = self._grab(sct, rx + sx, ry + sy, sw, sh)
                         vision_relock.reset()
                         vr3 = vision_relock.analyze(img3, rw, rh, sx)
                         if vr3.present:
+                            if steady is not None:
+                                steady.learn(vr3, img3, 0, now)
+                        if vr3.present and not (vr.present and steady is not None and steady.odd(vr3)):
                             img, vr, img_oy = img3, vr3, sy
                             vision, vision_relock = vision_relock, vision   # keep the good lock
                             relocks += 1
@@ -698,6 +730,9 @@ class FischEngine:
                     strict_w = float(det.bar_width) if det.bar_width is not None else None
                     if vision_loose is not None:
                         vision_loose.reset()
+                    if steady is not None:
+                        steady.reset()
+                    proven_t = now
                     bar_hist.clear()
                     csv_rows = []
                     progress = None
@@ -1127,6 +1162,21 @@ class FischEngine:
         self._ensure_rod(sct, rect, equip_first=False)
 
     # ---------------------------------------------------------------- perfect cast
+    def _reel_showing(self, sct, rect) -> bool:
+        """The reel minigame is on screen right now (two looks, same place)."""
+        rx, ry, rw, rh = rect
+        sx, sy, sw, sh = ReelVision.search_region(rw, rh)
+        seen = []
+        try:
+            for _ in range(2):
+                vr = ReelVision().analyze(self._grab(sct, rx + sx, ry + sy, sw, sh), rw, rh, sx)
+                if not vr.present:
+                    return False
+                seen.append((*vr.track_rows, *vr.track_cols))
+        except Exception:
+            return False
+        return max(abs(a - b) for a, b in zip(*seen)) <= 4
+
     def _perfect_cast_hold(self, sct, rect) -> Optional[float]:
         """Mouse is already down. Watch the cast meter and return when it is time to let go.
         Returns the fill fraction at release (None if the meter was never seen)."""
@@ -1138,6 +1188,7 @@ class FischEngine:
         tall = []                           # measured heights of the whole tube
         last_find = 0.0
         hist = []
+        jumps = 0
         fills = []
         result = None
         img = None
@@ -1161,6 +1212,9 @@ class FischEngine:
                     b = m.find(img, rh)
                     if b is not None and (box is None or stuck or (b[3] - b[2]) > (box[3] - box[2]) + 2):
                         box, tall = b, []
+                    if box is None and el > 0.15 and self.config.detector_mode != "pinion" \
+                            and self._reel_showing(sct, rect):
+                        break                           # a fish is already on the line
                     if box is None:
                         if el > 1.0:
                             break                       # no meter: just cast
@@ -1169,7 +1223,8 @@ class FischEngine:
                 # Grab a bit around it and look again: the camera is often still moving after a
                 # catch, so the tube slides by several pixels while it fills.
                 pad = max(8, 2 * (xr - xl))
-                gx0, gy0 = max(0, xl - pad), max(0, top - int(0.24 * (bot - top)))
+                gx0, gy0 = max(0, xl - pad), max(0, min(top - int(0.24 * (bot - top)),
+                                                            bot - 24 * (xr - xl + 2)))   # text hides the top?
                 gx1, gy1 = min(mw, xr + pad), min(mh, bot + int(0.06 * (bot - top)) + 4)
                 strip = self._grab(sct, rx + mx + gx0, ry + my + gy0, gx1 - gx0, gy1 - gy0)
                 m2 = CastMeter()
@@ -1184,25 +1239,41 @@ class FischEngine:
                         tall.append(m2.full_height(strip))
                 rows = m2.fill_rows(strip)
                 tips = [x for x, seen in tall if seen]
-                full = float(np.median(tips)) if tips else max(x for x, _ in tall)
+                full = float(np.median(tips)) if tips else float(np.percentile([x for x, _ in tall], 70))
                 f = None if rows is None else min(1.0, rows / full)
             except Exception:
                 break
             if f is None:
                 continue
+            # white text the fill has just reached reads as fill: no meter jumps that far at once
+            if len(hist) >= 3 and jumps < 6 and f > hist[-1][1] + 0.06 + 5.0 * (now - hist[-1][0]):
+                jumps += 1
+                continue
+            jumps = 0
             fills.append(round(f, 3))
             hist.append((now, f))
-            hist = hist[-6:]
+            hist = hist[-8:]
             if len(hist) >= 2 and f < hist[-2][1] - 0.25:
                 hist = hist[-1:]                        # meter wrapped: wait for the next climb
                 continue
-            v = 0.0
-            if len(hist) >= 3:
-                (ta, fa), (tb, fb) = hist[-3], hist[-1]
-                if 0.004 < tb - ta < 0.12:
-                    v = min(2.5, max(0.0, (fb - fa) / (tb - ta)))
-            if f + v * 0.04 >= target or f >= 0.985:
-                result = f
+            # speed of the fill: a line through the last readings (single steps are jumpy, the
+            # game draws fewer frames than are captured here)
+            v, lead = 0.0, 0.06
+            pts = [q for q in hist if now - q[0] <= 0.15]
+            if len(pts) >= 3 and pts[-1][0] - pts[0][0] > 0.012:
+                ts = np.array([q[0] - now for q in pts])
+                v = min(4.0, max(0.0, float(np.polyfit(ts, [q[1] for q in pts], 1)[0])))
+                gap = (pts[-1][0] - pts[0][0]) / (len(pts) - 1)
+                lead = 0.06 + min(0.03, 0.5 * max(0.0, gap - 0.015))        # slow PC: older pictures
+            # measured on the live game: a click lands ~60 ms after the picture it is based on, and
+            # everything that lands within ~4 % of a full tube is PERFECT. Aim at full.
+            aim = target + 0.065
+            if f + v * lead >= aim or f >= target:
+                left = aim - f - v * lead
+                if left > 0 and v > 0.25:       # the tip hides the last few %: wait them out
+                    self._sleep(min(0.2, left / v))
+                    f = min(1.0, f + left)
+                result = min(1.0, max(f, 1.0 - abs(1.0 - f - v * lead)))
                 break
         if result is None and hist:
             result = hist[-1][1]

@@ -17,6 +17,8 @@ from autofisch.config import AppConfig
 from autofisch.controller import ReelController
 from autofisch.detector import DetectionResult
 from autofisch.vision import ReelVision
+from autofisch.steady import SteadyReel
+from autofisch.castmeter import CastMeter
 
 E = eng.FischEngine
 CAP = os.path.join(HERE, "..", "..", "captures")
@@ -299,6 +301,148 @@ class Control(unittest.TestCase):
 
 
 @unittest.skipUnless(os.path.isdir(CAP), "no real captures here")
+class Clutter(unittest.TestCase):
+    """Krampus-Kutter: slashes over the fish, a gift on the track, a see-through bar."""
+    W, H = 1920, 1080
+    OLIVE = (82, 80, 57)
+
+    def paint(self, im, gift=None, slash=None, along=None):
+        """gift / slash / along = position on the track, 0..1."""
+        W, H = self.W, self.H
+        x0, y0, w, h = ReelVision.search_region(W, H)
+        ph = .0585 * H; cx = W / 2 - x0; cy = .835 * H - y0; tw = 12.93 * ph
+        im = im.copy()
+        if gift is not None:
+            g = cx - tw / 2 + gift * tw
+            ya, yb, xa, xb = int(cy - .7 * ph), int(cy + .5 * ph), int(g - .045 * tw), int(g + .045 * tw)
+            n = np.random.default_rng(5).normal(0, 9, (yb - ya, xb - xa, 1))
+            im[ya:yb, xa:xb] = np.clip(np.array((112, 96, 80)) + n, 0, 255)
+            im[ya:yb, xa + 30:xa + 48] = np.clip(np.array((140, 80, 84)) + n[:, 30:48], 0, 255)
+        if slash is not None:
+            f = cx - tw / 2 + slash * tw
+            for y in range(int(cy - ph), int(cy + ph)):
+                x = int(f + (y - cy) * .8)
+                im[y, x - 3:x + 4] = (30, 180, 34)
+        if along is not None:
+            f = cx - tw / 2 + along * tw
+            im[int(cy - .7 * ph):int(cy + .7 * ph), int(f - 3):int(f + 3)] = (240, 30, 52)
+        return im
+
+    def locked(self, bw=.24, at=.5):
+        s = SteadyReel()
+        for k in range(8):
+            c = at + .005 * k
+            im, r = look(self.W, self.H, .5, c - bw / 2, c + bw / 2)
+            self.assertTrue(r.present)
+            s.learn(r, im, 0, k * .016)
+        return s, .2
+
+    def see(self, s, now, f, b, bw=.24, **kw):
+        bar = kw.pop("bar", WHITE)
+        im, _ = frame(self.W, self.H, f, b - bw / 2, b + bw / 2, bar=bar)
+        r = s.track(self.paint(im, **kw), 0, now)
+        self.assertTrue(r.present, (r.reason, f, b, kw))
+        self.assertAlmostEqual(r.det.fish_x, f, delta=.012, msg=str(kw))
+        self.assertAlmostEqual(r.det.bar_center, b, delta=.02, msg=str((f, b, kw)))
+
+    def test_slash_over_the_fish(self):
+        s, t = self.locked()
+        self.see(s, t, .5, .5, slash=.5)
+        self.see(s, t, .5, .5, along=.5)
+
+    def test_gift(self):
+        for bar in (WHITE, self.OLIVE, (80, 112, 76)):
+            for g, b in ((.2, .5), (.62, .5), (.5, .5), (.38, .5), (.65, .5)):
+                s, t = self.locked()
+                self.see(s, t, .5 if bar is WHITE else .85, b, bar=bar, gift=g)
+
+    def test_gift_does_not_change_the_bar(self):
+        s, t = self.locked()
+        im, _ = frame(self.W, self.H, .5, .38, .62)
+        im = self.paint(im, gift=.62)
+        r = ReelVision().analyze(im, self.W, self.H, ReelVision.search_region(self.W, self.H)[0])
+        if r.present:
+            self.assertTrue(s.odd(r) or abs(r.det.bar_center - .5) < .02)
+            s.learn(r, im, 0, t)
+        self.assertAlmostEqual(s.track(im, 0, t).det.bar_center, .5, delta=.02)
+
+    def test_reel_over(self):
+        s, t = self.locked()
+        x0, y0, w, h = ReelVision.search_region(self.W, self.H)
+        for kind in ("flat", "tex", "bright", "dark"):
+            for now in (t, t + 2):
+                self.assertFalse(s.track(scene(kind, w, h).clip(0, 255).astype(np.uint8), 0, now).present, kind)
+
+    def test_new_bar_size_is_learned(self):
+        s, t = self.locked()
+        for k in range(20):
+            c = .4 + .01 * k
+            im, r = look(self.W, self.H, .5, c - .2, c + .2)
+            s.learn(r, im, 0, t + k * .016)
+        self.see(s, t + .4, .5, .6, bw=.4, slash=.5)
+
+    def test_caught_with_clutter(self):
+        t = self
+
+        class Game(FakeGame):
+            W, H = Clutter.W, Clutter.H
+
+            def grab(self, sct, left, top, width, height):
+                x0, y0, w, h = ReelVision.search_region(self.W, self.H)
+                self.step()
+                im = self.bg.clip(0, 255).astype(np.uint8)
+                if self.on is not None and self.on <= self.t and self.over is None:
+                    s = self.t - self.on; f = self.fish(s); b = self.x
+                    on = abs(f - b) <= self.w / 2
+                    im, _ = frame(self.W, self.H, f, b - self.w / 2, b + self.w / 2, prog=self.prog, ss=1,
+                                  bg=self.bg, bar=WHITE if on else Clutter.OLIVE)
+                    im = t.paint(im, gift=.45 if s % 3 > 1 else None, slash=f if s % 1. > .5 else None)
+                self.t += self.cost
+                return np.ascontiguousarray(im[max(0, top - y0):top - y0 + height,
+                                               max(0, left - x0):left - x0 + width])
+        g = Game(w=.26, cost=.012)
+        c, l, e = play(g)
+        self.assertEqual((c, l), (1, 0))
+
+
+class CastBanner(unittest.TestCase):
+    """The 'You caught ...' banner shades the top of the power meter: the fill turns grey there."""
+
+    def test_fill_under_the_banner(self):
+        h, w, xl, xr, top, bot = 800, 140, 55, 84, 100, 700
+        for want in (.3, .6, .8, .9, .99):
+            im = np.full((h, w, 3), (38, 30, 58), np.uint8)
+            im[top:bot, xl:xr + 1] = (22, 20, 30)
+            im[top:bot, (xl, xr)] = 4
+            y = int(bot - want * (bot - top))
+            shade = np.interp(np.arange(h), (0, 170, 290, h), (.45, .5, 1, 1))
+            im[y:bot, xl + 1:xr] = (250 * shade[y:bot, None, None]).astype(np.uint8)
+            m = CastMeter(); m.box = (xl, xr, top, bot)
+            self.assertAlmostEqual(m.fill(im), want, delta=.02)
+
+    def test_name_written_across_the_tube(self):
+        """A caught fish's name + a player label over a small tube: height and fill stay right."""
+        from PIL import Image, ImageDraw, ImageFont
+        try: font = ImageFont.truetype("arial.ttf", 34)
+        except OSError: self.skipTest("no arial")
+        h, w, xl, xr, top, bot = 345, 65, 27, 38, 62, 328
+        for want in (.35, .6, .8, .95):
+            for ty in (120, 150):
+                im = np.full((h, w, 3), (62, 34, 38), np.uint8)
+                im[top:bot, xl:xr + 1] = 42
+                im[top:bot, (xl, xr)] = 0
+                im[int(bot - want * (bot - top)):bot, xl + 1:xr] = 245
+                p = Image.fromarray(im); d = ImageDraw.Draw(p)
+                d.text((-14, ty - 34), "nber)", font=font, fill=(20, 12, 6), stroke_width=2, stroke_fill=(180, 118, 0))
+                d.text((-8, ty), "tapp", font=font, fill=(255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0))
+                m = CastMeter(); im = np.asarray(p)
+                box = m.find(im, 1369)
+                self.assertIsNotNone(box, (want, ty))
+                self.assertAlmostEqual(box[3] - box[2], bot - top, delta=8, msg=(want, ty))
+                if not ty - 12 < bot - want * (bot - top) < ty + 48:      # the end itself is hidden there
+                    self.assertAlmostEqual(m.fill(im), want, delta=.03, msg=(want, ty))
+
+
 class RealCaptures(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -625,7 +625,20 @@ def capture_errors_casting():
 # ---------------------------------------------------------------------------------- 6. relock
 @test
 def relock_slide_in_and_flash():
-    """The minigame slides into place and flashes: the strict detector swaps with its spare."""
+    """The minigame slides into place and flashes: the strict detector swaps with its spare when
+    SteadyReel can't help, and with SteadyReel the readings stay just as right."""
+    need = E.SteadyReel.NEED
+    E.SteadyReel.NEED = 10 ** 9
+    try:
+        n = _slide_and_flash()
+    finally:
+        E.SteadyReel.NEED = need
+    assert n >= 2, "the spare detector was never used"
+    _slide_and_flash()
+    return f"{n} detectors used without SteadyReel"
+
+
+def _slide_and_flash():
     s = quick(slide_in=0.6, win_rate=0.35, shakes=1)
     s.flash = lambda t: s.phase == "reel" and 1.0 < t - s.phase_t < 1.3
     r = Rig(s)
@@ -647,10 +660,9 @@ def relock_slide_in_and_flash():
     finally:
         E.ReelVision.analyze = orig
     eq((r.tel.catches, r.tel.lost, s.casts), (6, 0, 6), "caught, lost, casts")
-    assert len(set(swaps)) >= 2, "the spare detector was never used"
     assert max(abs(c - 0.857) for c, _, _ in used) < 0.004, "track found at the wrong height"
     assert max(max(abs(f), abs(b)) for _, f, b in used) < 0.03, "fish / bar read wrong"
-    return f"{len(swaps)} full-area locks over 6 reels"
+    return len(set(swaps))
 
 
 @test

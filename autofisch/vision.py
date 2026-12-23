@@ -653,6 +653,14 @@ class ReelVision:
         res.present = True
         return res
 
+    def hold(self, r: VisionResult, row_off: int = 0) -> None:
+        """SteadyReel still sees the reel: keep the lock although this frame could not be proven."""
+        self._miss = 0
+        self._last_pill_cx = r.pill.cx
+        if self._lock_rows is None:
+            self._lock_rows = (r.pill.top + row_off, r.pill.bot + row_off)
+            self._lock_cols = r.track_cols
+
     def _on_miss(self) -> None:
         self._miss += 1
         if self._miss >= 6:          # forget the lock after a few empty frames
