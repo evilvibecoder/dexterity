@@ -12,9 +12,9 @@ Quick start
 Rod profiles
   - Auto / any rod: works with any normal rod, any bar color, any world tint.
   - Pinion's Aria (beta): follows the fish and keeps falling notes inside the bar.
-  - 32 rod presets (Seraphic, Heaven's, No-Life, Poseidon, Zeus, Kraken, Tempest, Trident,
-    Aurora, Voyager, Ancient Idol, Dreambreaker, Apollo's Sunshot, Poseidon's Lance, the Oaths
-    and more): run on the Auto engine and set the rod name for auto-equip, a bite wait that
+  - 33 rod presets (Seraphic, Heaven's, No-Life, Poseidon, Zeus, Kraken, Tempest, Trident,
+    Aurora, Voyager, Ancient Idol, Dreambreaker, Apollo's Sunshot, Poseidon's Lance, Lemonade
+    Serenade, the Oaths and more): run on the Auto engine and set the rod name for auto-equip, a bite wait that
     fits the rod's lure speed, and the rod's bar size (30% + Control), which is used to throw
     out look-alikes in the scenery. Type in the Rod list to search.
     Not supported yet: Tranquility Rod (4-lane rhythm game), Bellona's Waraxe (two minigames

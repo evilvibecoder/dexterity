@@ -49,6 +49,8 @@ ROD_PRESETS: Dict[str, RodPreset] = {
     "Omniscient Spinecaster": ("rod:spinecaster", "spinecaster", None, None, ""),
     "Fabulous Rod": ("rod:fabulous", "fabulous", None, None, ""),
     # ---- rods that add something to the normal minigame (handled by the Auto engine)
+    "Lemonade Serenade": ("rod:lemonade_serenade", "lemonade", 100, None,
+                          "holding squeezes the bar, letting go rains lemonade: follows any width"),
     "Ancient Idol Rod": ("rod:ancient_idol", "ancient idol", None, None,
                          "Idol's Judgement / Petrification bar above the track: ignored, keeps reeling"),
     "Dreambreaker": ("rod:dreambreaker", "dreambreaker", None, None,
