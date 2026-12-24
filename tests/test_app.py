@@ -247,6 +247,30 @@ def select_widget():
     kill(app)
 
 @test
+def preset_turns_on_auto_equip():
+    any_rod = "Auto / any rod (recommended)"
+    app = mk(); stub(app); app.cfg.auto_equip = False; app.sync_switches()
+    shown = lambda: all(bool(v.get()) == bool(get()) for v, get in app.switch_vars)
+    state = lambda: (app.cfg.auto_equip, disk()[0]["auto_equip"], app.cfg.equip_rod)
+    app.rod_sel.choose("Kraken Rod"); check("preset turns it on", state() == (True, True, "kraken") and shown(), state())
+    app.rod_sel.choose(fm.PROFILE_LABEL["pinion"])
+    check("own-minigame rod too", state() == (True, True, "pinion") and shown(), state())
+    app.rod_sel.choose(any_rod); check("any rod: back off", state()[:2] == (False, False) and shown(), state())
+    app.rod_sel.choose("Kraken Rod"); app.set_auto_equip(False); app.save(); app.rod_sel.choose(any_rod); check("switched off by hand stays off", not app.cfg.auto_equip)
+    app.set_auto_equip(True); app.rod_sel.choose("Kraken Rod"); app.rod_sel.choose(any_rod); check("player's own on stays on", app.cfg.auto_equip and shown())
+    app.set_auto_equip(False); app.rod_sel.choose("Kraken Rod"); app.set_auto_equip(True); app.rod_sel.choose(any_rod); check("on by hand after a preset stays on", app.cfg.auto_equip)
+    app.set_auto_equip(False); app.apply_equip_name("rod:zeus", ""); app.rod_sel.choose("Zeus Rod"); check("no rod name: stays off", not app.cfg.auto_equip)
+    app.rod_sel.choose("Legacy white-bar detector"); check("legacy detector: stays off", not app.cfg.auto_equip)
+    app.rod_sel.choose("Kraken Rod"); app.root.update(); kill(app)
+    app = mk(new=False); stub(app); app.rod_sel.choose(any_rod); check("remembered after a restart", not app.cfg.auto_equip)
+    f = fm.BASE_DIR / "eq.json"; PICK[0] = str(f)
+    app.rod_sel.choose("Kraken Rod"); app.export_settings(); kill(app)
+    app = mk(); stub(app); app.import_settings(); app.rod_sel.choose(any_rod); check("import: preset's on goes back off", not app.cfg.auto_equip)
+    app.set_auto_equip(True); app.export_settings(); app.set_auto_equip(False); app.rod_sel.choose("Kraken Rod")
+    app.import_settings(); app.rod_sel.choose(any_rod); check("import: on by hand stays on", app.cfg.auto_equip)
+    said = []; app.log = said.append; app.rod_sel.choose("Legacy white-bar detector"); check("log doesn't claim it is off", app.cfg.auto_equip and "off" not in said[0], said); kill(app)
+
+@test
 def pages_on_demand():
     """Pages are built when first needed; everything must work before and after that."""
     app = mk(); stub(app); n0 = len(ERRS)

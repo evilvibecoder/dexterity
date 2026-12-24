@@ -26,6 +26,8 @@ Rod profiles
     end the reel early: it keeps tracking the bar through them.
 
 Auto-equip
+  Picking a rod in the Rod list turns this on for that rod. Switch it off on Home if you
+  want to hold the rod yourself. "Auto / any rod" doesn't turn it on.
   On start it opens the Equipment Bag (key 2), searches the name in the EQUIP box
   on Home, clicks Equip, closes the bag and holds slot 1. Close your bag before you start.
   It does this once per start, and again if the rod re-check below finds no bites.

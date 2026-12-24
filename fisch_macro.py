@@ -339,7 +339,7 @@ def clean_ui(d):
     """Drop interface settings of the wrong type (they would stop the app from opening)."""
     kinds = {"theme": str, "speed": str, "style": str, "topmost": bool, "debug": bool, "webhook_url": str,
              "webhook_every": int, "webhook_shot": bool, "webhook_crash": bool, "geometry": str,
-             "equip_names": dict, "custom_art": dict, "custom_bg": dict, "appraise": dict}
+             "equip_names": dict, "preset_equip": bool, "custom_art": dict, "custom_bg": dict, "appraise": dict}
     for k, t in kinds.items():
         if k in d and type(d[k]) is not t:
             del d[k]
@@ -743,6 +743,21 @@ class App:
             self.cfg.equip_name_pinion = name
         if mode == self.cfg.detector_mode:
             self.cfg.equip_rod = name
+
+    def set_auto_equip(self, on):
+        """The player's own choice: picking "Auto / any rod" later leaves it alone."""
+        self.cfg.auto_equip = bool(on)
+        self.ui.pop("preset_equip", None)
+
+    def auto_equip_for_rod(self, mode):
+        """A named rod turns Auto-equip on. "Auto / any rod" is no particular rod, so there it
+        goes back off if only a preset had turned it on."""
+        if mode == AUTO or not self.cfg.equip_rod:
+            if self.ui.pop("preset_equip", None) is True:
+                self.cfg.auto_equip = False
+        elif not self.cfg.auto_equip:
+            self.cfg.auto_equip = True
+            self.ui["preset_equip"] = True
 
     def make_bot(self):
         if self.cfg.detector_mode in FISCH_ENGINE_MODES:
@@ -1160,7 +1175,7 @@ class App:
         aev = tk.BooleanVar(value=bool(self.cfg.auto_equip))
 
         def ae_cb():
-            self.cfg.auto_equip = aev.get()
+            self.set_auto_equip(aev.get())
             self.save()
             self.sync_switches()
             self.log("Auto-equip " + ("on" if aev.get() else "off"))
@@ -1360,7 +1375,7 @@ class App:
         yield
         self.header(f, "AUTO EQUIP")
         self.switch(f, "Auto-equip rod", lambda: self.cfg.auto_equip,
-                    lambda v: setattr(self.cfg, "auto_equip", v),
+                    self.set_auto_equip,
                     sub="On start: opens the Equipment Bag (key 2), searches the rod and equips it")
         self.row(f, "Which rod", "Set it in the EQUIP box on Home - each Rod preset remembers its own rod")
         yield
@@ -1539,10 +1554,13 @@ class App:
             self._equip_sync = True
             self.equip_var.set(self.cfg.equip_rod)
             self._equip_sync = False
+        self.auto_equip_for_rod(mode)
+        self.sync_switches()
         self.save()
         self.bot = self.make_bot()
         self.log(f"Rod profile: {label}" + (f"  ({note})" if note else "")
-                 + (f"  (auto-equip: {self.cfg.equip_rod})" if self.cfg.equip_rod else ""))
+                 + (f"  (auto-equip on: {self.cfg.equip_rod})" if self.cfg.auto_equip and self.cfg.equip_rod
+                    else "" if self.cfg.auto_equip else "  (auto-equip off)"))
         if mode not in FISCH_ENGINE_MODES:
             self.log("Not used with this rod: perfect cast, hotbar item, rod re-check, graphics / zoom. "
                      "Fish that get away are counted as catches.")
@@ -1685,7 +1703,7 @@ class App:
         self.log("Setup check: " + ("all good" if not bad else f"{bad} problem(s) - see Setup page"))
 
     EXPORT_UI = ("theme", "speed", "style", "topmost", "debug", "equip_names", "webhook_every",
-                 "webhook_shot", "webhook_crash")
+                 "webhook_shot", "webhook_crash", "preset_equip")
 
     def export_settings(self):
         path = filedialog.asksaveasfilename(parent=self.root, title="Export settings",
@@ -1726,6 +1744,8 @@ class App:
             if not (isinstance(new.get("theme"), str) and new["theme"] in THEMES):
                 new.pop("theme", None)
             clean_ui(self.ui)
+            if "auto_equip" in eng:                  # who turned it on comes with the file too
+                self.ui.pop("preset_equip", None)
             self.ui.update({k: v for k, v in clean_ui({**self.ui, **new}).items() if k in self.EXPORT_UI})
         except Exception as e:
             messagebox.showerror("Import failed", f"That file couldn't be read.\n{e}", parent=self.root)
