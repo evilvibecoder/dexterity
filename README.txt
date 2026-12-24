@@ -19,6 +19,9 @@ Rod profiles
     out look-alikes in the scenery. Type in the Rod list to search.
     Not supported yet: Tranquility Rod (4-lane rhythm game), Bellona's Waraxe (two minigames
     at once), Requiem (extra clicks delete the fish).
+  - Lemonade Serenade has its own reel (wooden track, lemon bar): pick its preset, Auto can't
+    read it. It follows the bar while holding squeezes it, and keeps holding for lemons when
+    the fish stays covered anyway.
   - Fishing with the Halibut Harpoon? Pick its own profile: only that one goes for the (!) marks.
   - "(special)" profiles: only for rods with a different minigame. Except for Halibut Harpoon
     they don't use perfect cast, the hotbar item, the rod re-check or the graphics / zoom

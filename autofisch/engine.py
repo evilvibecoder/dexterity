@@ -31,6 +31,7 @@ from .config import AppConfig
 from .controller import ReelController
 from .detector import DetectionResult, detect_shake_button
 from .harpoon import HarpoonAim
+from .lemon import LemonSqueeze, LemonVision
 from .state_machine import BotState, BotTelemetry
 from .vision import ReelVision
 from .castmeter import CastMeter
@@ -71,6 +72,9 @@ class EngineTelemetry(BotTelemetry):
     notes_missed: int = 0
     perfect_casts: int = 0
     last_cast_fill: Optional[float] = None
+
+
+LEMON_MODE = "rod:lemonade_serenade"
 
 
 class FischEngine:
@@ -355,15 +359,17 @@ class FischEngine:
     def _loop(self, sct, preview: bool) -> None:
         cfg = self.config
         pinion = cfg.detector_mode == "pinion"
-        vision = PinionVision() if pinion else ReelVision()
+        lemon = cfg.detector_mode == LEMON_MODE          # a reel of its own: see lemon.py
+        vision = PinionVision() if pinion else LemonVision() if lemon else ReelVision()
+        squeeze = LemonSqueeze()
         # second look while reeling: beams / flashes (Seraphic's Divine Judgement, Voyager...)
         # light up the track and shake the screen, which the strict detector rejects
-        vision_loose = None if pinion else ReelVision(require_dark=False)
+        vision_loose = None if pinion or lemon else ReelVision(require_dark=False)
         # fresh strict detector (no lock) for when the locked band loses the bar - e.g. the
         # minigame sliding into place at the start of a reel; it re-locks on the right spot
-        vision_relock = None if pinion else ReelVision()
+        vision_relock = None if pinion else LemonVision() if lemon else ReelVision()
         # follows the reel through slashes, gifts and a see-through bar (Krampus-Kutter ...)
-        steady = None if pinion else SteadyReel()
+        steady = None if pinion or lemon else SteadyReel()     # (Lemonade's bar keeps changing size)
         proven_t = 0.0                          # when ReelVision last proved the reel itself
         loose_hits = 0
         session_t0 = time.perf_counter()
@@ -727,6 +733,7 @@ class FischEngine:
                     prog_f = None
                     strip_top = None
                     harpoon.reset()
+                    squeeze.reset()
                     dry_casts = 0
                     loose_hits = 0
                     strict_w = float(det.bar_width) if det.bar_width is not None else None
@@ -908,6 +915,9 @@ class FischEngine:
                                                       + (CLICK_LAG if pinion else 0.0)))
                     out = ctrl.update(cdet, now)
                     hold = bool(out.hold_mouse)
+                    if lemon and squeeze.update(det, now, vr.present) and not hold:
+                        hold = True                       # gathering lemons
+                        ctrl.force_hold(now)
                     self._hold(hold)
                     # swallowed-click watchdog
                     if vr.present and det.bar_center is not None:
@@ -924,7 +934,9 @@ class FischEngine:
                             # controls) leaves the bar there without moving at all
                             pinned = abs(dv) < 0.005 and (at_left if want_right else at_right) \
                                 and not (at_left and at_right)
-                            if pinned or (want_right and dv < -0.02 and not at_right) \
+                            if squeeze.active and not at_left:
+                                pass                      # bouncing off the end: clicking again drops the lemons
+                            elif pinned or (want_right and dv < -0.02 and not at_right) \
                                     or (not want_right and dv > 0.02 and not at_left):
                                 self._reclick(hold)
                                 last_reclick = now
@@ -1171,7 +1183,8 @@ class FischEngine:
         seen = []
         try:
             for _ in range(2):
-                vr = ReelVision().analyze(self._grab(sct, rx + sx, ry + sy, sw, sh), rw, rh, sx)
+                vr = (LemonVision if self.config.detector_mode == LEMON_MODE else ReelVision)().analyze(
+                    self._grab(sct, rx + sx, ry + sy, sw, sh), rw, rh, sx)
                 if not vr.present:
                     return False
                 seen.append((*vr.track_rows, *vr.track_cols))

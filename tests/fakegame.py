@@ -11,6 +11,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from autofisch import SAFETY                                         # noqa: E402  (input lock)
 from autofisch import engine as E, win32_utils as W                   # noqa: E402
+from fakelemon import GREEN, PINK, YELLOW, lemon as draw_lemon        # noqa: E402
 from autofisch.config import AppConfig                                # noqa: E402
 
 NAV_VKS = set(W.NAV_KEY_MAP.values())
@@ -145,6 +146,8 @@ class Sim:
         self.meter_period = 0.9
         self.cooldown = 0.9                 # clicks do nothing this long after a fish (as in Fisch)
         self.no_bite_without_rod = True
+        self.lemon = False                  # Lemonade Serenade: holding squeezes the bar
+        self.squeeze_grace = 0.0            # s of letting go that a squeeze survives
         self.__dict__.update(kw)
         # state
         self.phase, self.phase_t = "idle", self.clock.t
@@ -245,7 +248,11 @@ class Sim:
             box(x - 2, y0 - 2, x + wd + 2, y1 + 2, (8, 8, 8))
             box(x, y0, x + wd, y1, (70, 70, 72))
             box(x, y1 - self.power() * (y1 - y0), x + wd, y1, (245, 245, 245))
-        if self.phase == "reel" and not self.flash(t):
+        if self.phase == "reel" and self.lemon and not self.flash(t):
+            skin = PINK if self.juice > 0.6 else GREEN if self.prog > 0.8 else YELLOW
+            draw_lemon(out, ox, oy, rw, rh, self.fish, self.bar, self.bar_w, self.prog, int(self.juice / 0.5),
+                       [(x, 100 - 100 * (1 - (at - t) / 0.8)) for x, at in self.rain if at - t < 0.8], skin)
+        elif self.phase == "reel" and not self.flash(t):
             u = rh / 1369.0
             cx = rw / 2
             slide = 0.0
@@ -285,6 +292,9 @@ class Sim:
         self.fish, self.bar, self.vel, self.prog = 0.5, 0.5, 0.0, 0.35
         self.fish_goal, self.fish_next = 0.5, 0.0
         self._in = [0, 0]
+        if self.lemon:
+            self.full_w = getattr(self, "full_w", self.bar_w)
+            self.bar_w, self.juice, self.idle_t, self.rain = self.full_w, 0.0, 0.0, []
 
     def update(self, t):
         if t <= self.last:
@@ -327,6 +337,23 @@ class Sim:
         self.fish += max(-0.45, min(0.45, d * 3)) * self.fish_speed * dt
         self.vel += (2.4 if self.lmb else -2.4) * dt
         self.bar += self.vel * dt
+        if self.lemon:                      # measured on a recording of the real rod
+            if self.lmb:
+                self.juice, self.idle_t = min(2.5, self.juice + dt), 0.0
+                self.bar_w = max(self.full_w / 3, self.bar_w - self.full_w * 0.267 * dt)
+            else:
+                self.idle_t += dt
+                if self.idle_t > self.squeeze_grace:
+                    k = int(self.juice / 0.5)
+                    self.rain += [(self.bar + (i - (k - 1) / 2) * 0.05, t + 0.7 + 0.12 * i) for i in range(k)]
+                    self.lemons = getattr(self, "lemons", 0) + k
+                    self.juice = 0.0
+                    self.bar_w = min(self.full_w, self.bar_w + self.full_w * 1.33 * dt)
+            for drop in [d for d in self.rain if t >= d[1]]:
+                self.rain.remove(drop)
+                if abs(drop[0] - self.bar) <= self.bar_w / 2:
+                    self.prog += 0.05
+                    self.lemons_hit = getattr(self, "lemons_hit", 0) + 1
         h = self.bar_w / 2
         if self.bar < h:
             self.bar, self.vel = h, -0.25 * self.vel

@@ -125,6 +125,36 @@ for _n, _a in {"enter": ("enter",), "click": ("click",), "nav_backslash": ("navi
 TESTS["shake_off"] = lambda: _mode("off", shakes=0)
 
 
+def _lemonade(n=4, **kw):
+    d = dict(lemon=True, bar_w=0.48, win_rate=0.10, lose_rate=0.10)
+    d.update(kw)
+    r = Rig(Sim(**d), detector_mode="rod:lemonade_serenade")
+    assert r.run(fish(n), vmax=400), f"stuck: {r.states[-4:]} {r.messages[-3:]}"
+    s = r.sim
+    eq((s.fled, r.tel.lost), (0, 0), "fish lost")
+    eq(r.tel.catches, s.won, "catches counted")
+    assert min(s.reel_inside) > 0.97, f"fish left the bar: {s.reel_inside}"
+    return r, f"on the fish {min(s.reel_inside):.3f}, lemons {getattr(s, 'lemons_hit', 0)}/{getattr(s, 'lemons', 0)}"
+
+
+@test
+def lemonade_reel():
+    r, info = _lemonade()
+    assert getattr(r.sim, "lemons_hit", 0) >= 4, "never squeezed: " + info
+    return info
+
+
+@test
+def lemonade_small_window_grace():
+    """Smaller window, narrower bar, and a squeeze that survives short taps."""
+    return _lemonade(rect=(0, 0, 1280, 720), bar_w=0.40, squeeze_grace=0.15, seed=5)[1]
+
+
+@test
+def lemonade_wide_full_hd():
+    return _lemonade(rect=(0, 0, 1920, 1080), bar_w=0.72, seed=9)[1]
+
+
 @test
 def no_shake_prompt():
     out = []

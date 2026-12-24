@@ -118,6 +118,11 @@ class ReelController:
         self._inv_cooldown_until = 0.0
         self._reclicks_during_inv = 0
 
+    def force_hold(self, now: float) -> None:
+        """The engine keeps the button down although update() would let go."""
+        if not self._holding:
+            self._holding, self._last_flip_t = True, now
+
     def notify_watchdog_reclick(self, now: float, pinned: bool = False) -> None:
         """Called when state_machine forces a hardware click re-sync.
 
