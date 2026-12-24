@@ -1,13 +1,12 @@
-"""Halibut Harpoon support for the Auto engine.
+"""Halibut Harpoon support, used by the Halibut profile only.
 
 Halibut's harpoons land on a spot marked with a gold (!) badge above the track; a harpoon only
 counts while the fish is inside the bar there. This finds the badge (detector.py's
 detect_halibut_exclamation, tuned on real Halibut frames) and moves the aim point so the bar
 covers the fish AND the (!) when both fit. Aiming logic ported from the legacy controller.
 
-It also runs with any other rod: the badge needs a gold circle with a black "!" seen on 2
-frames in a row, and until harpoons have been confirmed a few times it only ever aims where
-the fish stays inside the bar, so a lookalike in the scenery can't pull the bar off the fish.
+It used to run with every rod, but lava, sand and golden gear above the track passed for a
+badge and pulled the bar off the fish, so engine.py only turns it on for the Halibut profile.
 """
 from __future__ import annotations
 

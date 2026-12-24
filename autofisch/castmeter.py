@@ -26,6 +26,12 @@ class CastMeter:
         y0, y1 = int(client_h * 0.05), int(client_h * 0.90)
         return x0, y0, x1 - x0, y1 - y0
 
+    @staticmethod
+    def inside(xl: int, xr: int, skip: int) -> slice:
+        """Columns inside the tube, `skip` px off the left outline. With the camera far out only
+        2-3 px are left between the outlines: use all of them."""
+        return slice(xl + 1, xr) if xr - xl <= 4 else slice(xl + skip, xr - 1)
+
     def find(self, img: np.ndarray, client_h: int) -> Optional[Tuple[int, int, int, int]]:
         """Locate the tube in an RGB capture of region(). Returns (xl, xr, top, bottom).
 
@@ -77,11 +83,17 @@ class CastMeter:
         # Extend along the outlines while the inside stays a bit brighter than them.
         full = img.max(axis=2).astype(np.int16)
         cm = (x0 + x1) // 2
+        if g <= 4:                      # tiny tube: the widened outline can be 1 px off, and that counts
+            part = full[top:bot]
+            if x0 + 1 < x1 - 1 and np.median(part[:, x0]) > 35 >= np.median(part[:, x0 + 1]):
+                x0 += 1
+            if x1 + 1 < img.shape[1] and np.median(part[:, x1]) > 35 >= np.median(part[:, x1 + 1]):
+                x1 += 1
 
         def ok(y: int) -> bool:
             ol = min(full[y, max(0, x0 - 1):x0 + 2].min(), 255)
             orr = min(full[y, max(0, x1 - 1):x1 + 2].min(), 255)
-            inner = int(np.median(full[y, x0 + 2:x1 - 1])) if x1 - x0 > 4 else 0
+            inner = int(np.median(full[y, self.inside(x0, x1, 2)]))
             return ol <= 35 and orr <= 35 and inner >= max(ol, orr) + 10
 
         limit = int(client_h * 0.30)
@@ -115,6 +127,18 @@ class CastMeter:
         self.box = (x0, x1, top, bot)
         return self.box
 
+    def follow(self, img: np.ndarray) -> None:
+        """find() saw nothing (text lies across the tube): the camera may still have slid it by a
+        few pixels, so put the known box back on the two outlines."""
+        xl, xr, top, bot = self.box
+        dark = (img[max(0, top):bot].max(axis=2) <= 35).mean(axis=0)
+
+        def score(d: int) -> float:
+            return float(min(dark[xl + d], dark[xr + d])) if xl + d >= 0 and xr + d < len(dark) else 0.0
+        d = max((0, -1, 1, -2, 2, -3, 3), key=score)
+        if score(d) >= 0.5 and score(d) > score(0) + 0.25:
+            self.box = (xl + d, xr + d, top, bot)
+
     # The top ~6 % of the tube is a see-through light tip without the black outline, so find()
     # stops below it.
     TIP = 0.062
@@ -129,7 +153,7 @@ class CastMeter:
         if xl - g < 0 or xr + g + 1 >= img.shape[1] or top - ya < 6:
             return guess
         lo = img[ya:top + 2].min(axis=2).astype(np.int16)
-        inner = lo[:, xl + 3:xr - 1]
+        inner = lo[:, self.inside(xl, xr, 3)]
         out = np.concatenate([lo[:, xl - g:xl - 2], lo[:, xr + 4:xr + g + 1]], axis=1)
         d = np.median(inner, axis=1) - np.median(out, axis=1)     # the tip only adds light
         flat = inner.max(axis=1) - inner.min(axis=1) <= 40
@@ -154,9 +178,9 @@ class CastMeter:
         if self.box is None:
             return None
         xl, xr, top, bot = self.box
-        if bot - top < 10 or xr - xl < 4:
+        if bot - top < 10 or xr - xl < 3:
             return None
-        inner = img[top:bot, xl + 2:xr - 1].astype(np.int16)
+        inner = img[top:bot, self.inside(xl, xr, 2)].astype(np.int16)
         if inner.size == 0:
             return None
         lum = np.median(inner.min(axis=2), axis=1)                     # per row
@@ -175,8 +199,9 @@ class CastMeter:
                     break
         # the "You caught ..." banner lays a soft shadow over the meter: the fill gets greyer
         # row by row there, while its real end is one sharp step down to the empty part
+        near = 3 if n >= 200 else 1             # small tube: the same shadow is a few rows high
         i = n - 1 - k
-        while k >= 8 and i >= 0 and lum[i] >= 80 and lum[i] >= lum[min(n - 1, i + 3)] - 18:
+        while k >= 8 and i >= 0 and lum[i] >= 80 and lum[i] >= lum[min(n - 1, i + near)] - 18:
             k = n - i
             i -= 1
         # A fish name can lie across the fill: it goes on above the text. Only the fill makes whole
@@ -191,7 +216,7 @@ class CastMeter:
                     last, k = i, n - i
                 i -= 1
             i = n - 1 - k
-            while i >= 0 and lum[i] >= 80 and lum[i] >= lum[min(n - 1, i + 3)] - 18:
+            while i >= 0 and lum[i] >= 80 and lum[i] >= lum[min(n - 1, i + near)] - 18:
                 k = n - i
                 i -= 1
         return k / float(n)

@@ -442,6 +442,35 @@ class CastBanner(unittest.TestCase):
                 if not ty - 12 < bot - want * (bot - top) < ty + 48:      # the end itself is hidden there
                     self.assertAlmostEqual(m.fill(im), want, delta=.03, msg=(want, ty))
 
+    def test_tiny_tube_far_away(self):
+        """Camera far out: 2-3 px between the outlines. It was found but could not be read."""
+        for inside in (2, 3, 4):
+            for want in (0., .3, .6, .9):
+                im = np.full((129, 19, 3), (196, 90, 14), np.uint8)
+                xl, xr, top, bot = 8, 9 + inside, 23, 120
+                im[top:bot, xl:xr + 1] = (129, 60, 11)
+                im[top:bot, (xl, xr)] = 0
+                im[int(round(bot - want * (bot - top))):bot, xl + 1:xr] = (254, 246, 242)
+                m = CastMeter(); box = m.find(im, 1369)
+                self.assertIsNotNone(box, (inside, want))
+                self.assertEqual(box[:2], (xl, xr), (inside, want))
+                self.assertAlmostEqual(m.fill(im), want, delta=.03, msg=(inside, want))
+                self.assertAlmostEqual(m.full_height(im)[0], bot - top, delta=8, msg=(inside, want))
+
+    def test_tiny_tube_under_speech_text(self):
+        """Its shadow is only a few rows high there, and the camera slides the tube by a pixel."""
+        im = np.full((153, 20, 3), (196, 90, 14), np.uint8)
+        xl, xr, top, bot = 10, 15, 41, 144
+        shade = np.interp(np.arange(153), (59, 74, 89), (1, .6, 1))
+        for y0 in (45, 62, 72, 85, 110):
+            im[top:bot, xl:xr + 1] = (100, 45, 9)
+            im[top:bot, (xl, xr)] = 0
+            im[y0:bot, xl + 1:xr] = (225 * shade[y0:bot, None, None]).astype(np.uint8)
+            m = CastMeter(); m.box = (xl - 1, xr - 1, top, bot)
+            m.follow(im)
+            self.assertEqual(m.box[:2], (xl, xr), y0)
+            self.assertAlmostEqual(m.fill(im), (bot - y0) / (bot - top), delta=.02, msg=y0)
+
     def test_wave_above_the_tube_is_not_its_tip(self):
         """Daylight: a bright wave above the meter made it look too tall, so it never got 'full'."""
         h, w, xl, xr, top, bot = 352, 55, 22, 33, 64, 332

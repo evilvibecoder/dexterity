@@ -378,8 +378,10 @@ class FischEngine:
         strict_cols = None                      # last track columns the strict detector saw
         prog_f: Optional[float] = None          # where the progress bar sits (x track height)
         prog_hist: deque = deque(maxlen=120)
-        harpoon = HarpoonAim(always_sure=(cfg.detector_mode == "halibut_harpoon"))
-        harp_on = (not pinion) and bool(getattr(cfg, "halibut_auto_crit", True))
+        # Halibut profile only: lava, sand and gold gear look like (!) badges with other rods
+        halibut = cfg.detector_mode == "halibut_harpoon"
+        harpoon = HarpoonAim(always_sure=halibut)
+        harp_on = halibut and bool(getattr(cfg, "halibut_auto_crit", True))
         harp_tick = 0
         relocks = 0
         proc_ema, dt_ema, last_loop_t = 0.006, 0.010, None   # for latency compensation
@@ -1204,7 +1206,9 @@ class FischEngine:
                 break
             try:
                 # (re)find the tube now and then; keep the tallest box
-                good = box is not None and (box[3] - box[2]) >= 0.14 * rh
+                # whole tube already? (~20 x as tall as wide, however far out the camera is) A new
+                # search takes ~0.14 s: in the middle of the climb it can miss the top
+                good = box is not None and (box[3] - box[2]) >= min(0.14 * rh, 18 * (box[1] - box[0] + 1))
                 stuck = box is not None and el > 0.45 and not any(x > 0.02 for x in fills[-8:])
                 if box is None or ((not good or stuck) and now - last_find > 0.25 and el < 1.0):
                     last_find = now
@@ -1236,6 +1240,7 @@ class FischEngine:
                     tall.append(m2.full_height(strip))
                 else:
                     m2.box = old
+                    m2.follow(strip)
                     if not tall:
                         tall.append(m2.full_height(strip))
                 rows = m2.fill_rows(strip)

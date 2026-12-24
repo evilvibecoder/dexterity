@@ -19,6 +19,7 @@ Rod profiles
     out look-alikes in the scenery. Type in the Rod list to search.
     Not supported yet: Tranquility Rod (4-lane rhythm game), Bellona's Waraxe (two minigames
     at once), Requiem (extra clicks delete the fish).
+  - Fishing with the Halibut Harpoon? Pick its own profile: only that one goes for the (!) marks.
   - "(special)" profiles: only for rods with a different minigame. Except for Halibut Harpoon
     they don't use perfect cast, the hotbar item, the rod re-check or the graphics / zoom
     options, and fish that get away are counted as catches.

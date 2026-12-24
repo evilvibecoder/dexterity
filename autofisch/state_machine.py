@@ -15,9 +15,7 @@ from .config import AppConfig
 from .controller import ControlOutput, ReelController
 from .detector import (
     DetectionResult,
-    HalibutHarpoonDetector,
     create_detector,
-    detect_halibut_exclamation,
     detect_shake_button,
 )
 from .win32_utils import (
@@ -467,9 +465,9 @@ class FishingBot:
                             break
 
                     # Frame capture + detection (in RAM only, zero disk usage).
-                    # If the active detector or Halibut Auto-CRIT needs the strip above
+                    # If the active detector needs the strip above
                     # the track, capture both in ONE single fast BitBlt call!
-                    want_above = detector.needs_above_strip or self.config.halibut_auto_crit
+                    want_above = detector.needs_above_strip
                     above_rgb: Optional[np.ndarray] = None
                     try:
                         if want_above:
@@ -504,15 +502,7 @@ class FishingBot:
 
                     det = detector.detect(frame_rgb, above_strip_rgb=above_rgb)
 
-                    # Optional fallback (!) scan when using a generic detector with Auto-CRIT
-                    if (
-                        self.config.halibut_auto_crit
-                        and det.excl_x is None
-                        and not isinstance(detector, HalibutHarpoonDetector)
-                        and above_rgb is not None
-                        and (det.active or preview_only)
-                    ):
-                        det.excl_x = detect_halibut_exclamation(above_rgb, det.fish_x)
+                    # [Dexterity] no (!) scan here: only the Halibut rod has harpoons
 
                     now = time.perf_counter()
 

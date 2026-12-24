@@ -1441,7 +1441,7 @@ class App:
         self.header(f, "SPECIAL RODS")
         self.switch(f, "Halibut Harpoon: chase the (!) harpoons", lambda: self.cfg.halibut_auto_crit,
                     lambda v: setattr(self.cfg, "halibut_auto_crit", v),
-                    sub="Moves the bar under the (!) marks while keeping the fish inside")
+                    sub="Halibut profile only: moves the bar under the (!) marks, keeps the fish inside")
         yield
         self.button(f, "Reset special-rod capture box", self.reset_roi).pack(fill="x", padx=14, pady=(6, 14))
 

@@ -666,15 +666,37 @@ def _slide_and_flash():
 
 
 @test
+def harpoons_only_with_the_halibut_profile():
+    """Lava and gold gear look like (!) badges: no other rod may look for them."""
+    from autofisch.harpoon import HarpoonAim
+    orig, seen = HarpoonAim.look, []
+
+    def lava(self, strip, fish_x, now, track_rgb=None):   # a badge at the far right, every time
+        seen.append(now)
+        self._active, self._last_t, self.confirmed = 0.95, now, 9
+    HarpoonAim.look = lava
+    try:
+        for mode in ("auto", "rod:kraken", "pinion", "halibut_harpoon"):
+            seen.clear()
+            r = Rig(quick(slide_in=0.4, win_rate=0.5), detector_mode=mode)
+            r.run(fish(1), vmax=40)
+            assert bool(seen) == (mode == "halibut_harpoon"), (mode, len(seen))
+            assert mode in ("halibut_harpoon", "pinion") or r.tel.catches == 1, (mode, r.tel)
+    finally:
+        HarpoonAim.look = orig
+
+
+@test
 def harpoon_strip_offset():
     """The strip above the track must come from the right screen rows (img_oy), and share one
     capture with the reel: every extra capture costs ~11 ms on a real PC."""
     s = quick(slide_in=0.4, win_rate=0.5, rect=(137, 91, 1280, 720))
     s.flash = lambda t: s.phase == "reel" and 0.8 < t - s.phase_t < 1.0
-    r = Rig(s)
+    r = Rig(s, detector_mode="halibut_harpoon")
     got, grabs, last = [], [0], [None]
     orig = s.grab
-    top_track = 91 + 0.857 * 720 - 21 * 720 / 1369
+    th = 42 * 720 / 1369
+    top_track = 91 + 0.857 * 720 - th / 2 - th // 4       # Halibut's strip ends just above the track
 
     def grab(left, top, w, h):
         im = orig(left, top, w, h)
