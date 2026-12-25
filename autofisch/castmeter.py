@@ -19,6 +19,7 @@ import numpy as np
 class CastMeter:
     def __init__(self) -> None:
         self.box: Optional[Tuple[int, int, int, int]] = None    # x_left, x_right, top, bottom
+        self.tip: Optional[int] = None      # first row of the green tip, when find() needed it
 
     @staticmethod
     def region(client_w: int, client_h: int) -> Tuple[int, int, int, int]:
@@ -38,6 +39,7 @@ class CastMeter:
         Per row, the tube reads [near-black outline][brighter, even interior][near-black outline].
         Counting that pattern over rows finds the tube even on a dark (night) background,
         because the interior is always much brighter than the outline."""
+        self.tip = None
         h, w = img.shape[:2]
         step = 2
         lum = img[::step].max(axis=2).astype(np.int16)                 # (h/2, w)
@@ -115,7 +117,14 @@ class CastMeter:
                 # A fish name written across the tube interrupts its outline. The tube is always
                 # ~20 x as tall as wide, so a shorter one goes on above the text.
                 wide = x1 - x0 + 2
-                if bot - top < 18.0 * wide:
+                tip = self._tip_row(img, x0, x1, top, max(0, bot - int(21.6 * wide))) \
+                    if wide >= 12 and bot - top < 18.0 * wide else None
+                if tip is not None:
+                    # Its green tip is in sight: that is the real top. It is the foot that is cut off
+                    # (catch picture over it), and going on would end in the name tag.
+                    top = min(top, tip + int(1.2 * wide))
+                    self.tip = tip
+                elif bot - top < 18.0 * wide:
                     y, run = top - 4, 0
                     while y >= 0 and bot - y <= 21.6 * wide:
                         run = run + 1 if ok(y) else 0
@@ -126,6 +135,26 @@ class CastMeter:
                 bot = last_ok + 1
         self.box = (x0, x1, top, bot)
         return self.box
+
+    def _tip_row(self, img: np.ndarray, xl: int, xr: int, top: int, high: int) -> Optional[int]:
+        """First row of the green light tip above row `top` (None: not seen)."""
+        if xl < 8 or xr + 8 >= img.shape[1] or top - high < 6:
+            return None
+
+        def green(part: np.ndarray) -> np.ndarray:
+            mid = np.median(part.astype(np.int16), axis=1)
+            return mid[:, 1] - np.maximum(mid[:, 0], mid[:, 2]) >= 35
+        on = green(img[high:top, self.inside(xl, xr, 3)]) & ~green(img[high:top, xl - 7:xl - 2]) \
+            & ~green(img[high:top, xr + 4:xr + 9])
+        run = 0
+        for i in range(len(on) - 1, -1, -1):        # from the tube upwards
+            if on[i]:
+                run += 1
+            elif run >= 5:
+                return high + i + 1
+            else:
+                run = 0
+        return None
 
     def follow(self, img: np.ndarray) -> None:
         """find() saw nothing (text lies across the tube): the camera may still have slid it by a
@@ -146,6 +175,8 @@ class CastMeter:
     def full_height(self, img: np.ndarray) -> Tuple[float, bool]:
         """Height of the whole tube, tip included: (height, True when the tip itself was seen)."""
         xl, xr, top, bot = self.box
+        if self.tip is not None:
+            return float(bot - self.tip), False      # exact, but only for this cut-off box
         h = bot - top
         guess = h * (1.0 + self.TIP), False
         g = xr - xl
@@ -189,7 +220,17 @@ class CastMeter:
         # contiguous bright run from the bottom (allow a couple of rows of anti-aliasing)
         k = 0
         miss = 0
-        for i in range(n - 1, -1, -1):
+        # Zoomed in, the tube reaches down into that banner: the foot of the fill is shaded below
+        # 150. Go up through it while it is grey and only gets lighter; sharp steps end it.
+        foot = n - 1
+        mid = np.median(inner, axis=1)
+        grey = mid.max(axis=1) - mid.min(axis=1) <= 45
+        while foot >= 0 and not bright[foot] and lum[foot] >= 40 and grey[foot] \
+                and lum[foot] >= lum[min(n - 1, foot + 3)] - 18:
+            foot -= 1
+        if not (foot >= 5 and (lum[foot - 5:foot + 1] >= 145).all()):
+            foot = n - 1                        # that was no shaded fill
+        for i in range(foot, -1, -1):
             if bright[i]:
                 k = n - i
                 miss = 0

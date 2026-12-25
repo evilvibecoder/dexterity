@@ -701,7 +701,7 @@ def harpoons_only_with_the_halibut_profile():
     from autofisch.harpoon import HarpoonAim
     orig, seen = HarpoonAim.look, []
 
-    def lava(self, strip, fish_x, now, track_rgb=None):   # a badge at the far right, every time
+    def lava(self, strip, fish_x, now, track_rgb=None, framed=0):   # a badge at the far right, every time
         seen.append(now)
         self._active, self._last_t, self.confirmed = 0.95, now, 9
     HarpoonAim.look = lava

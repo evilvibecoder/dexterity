@@ -13,8 +13,12 @@ from __future__ import annotations
 from typing import Optional
 
 from .detector import HalibutHarpoonDetector, detect_halibut_exclamation
+from .halibut import find_badge
 
 HOLD_AFTER = 0.72          # keep covering the spot this long after the badge goes (arrows landing)
+HOLD_FRAMED = 0.7          # ... on the framed reel (measured: they land within half a second)
+ON_FISH = 0.045            # never less room than this between the fish and the bar's edge
+BRAKE_LEAD = 0.15          # aim this many seconds of bar travel short: it slides on when braking
 SURE_AFTER = 3             # confirmed badges before far (!) are chased too (it's a Halibut)
 
 
@@ -33,7 +37,8 @@ class HarpoonAim:
         self._pending: Optional[float] = None
         self._pending_hits = 0
         self._last_t: Optional[float] = None
-        self._far_t: Optional[float] = None
+        self._hold = HOLD_AFTER
+        self._bar_hist: list = []          # (time, bar middle) of the last 0.09 s
 
     @property
     def sure(self) -> bool:
@@ -43,14 +48,19 @@ class HarpoonAim:
     def active(self) -> bool:
         return self._active is not None
 
-    def look(self, strip_rgb, fish_x: Optional[float], now: float, track_rgb=None) -> None:
+    def look(self, strip_rgb, fish_x: Optional[float], now: float, track_rgb=None,
+             framed: float = 0) -> None:
         """Feed one capture of the strip above the track (same width as the track).
-        track_rgb = the track just below it (Halibut profile only: finds every skin's badge)."""
+        track_rgb = the track just below it (Halibut profile only: finds every skin's badge).
+        framed = height of the track when it is the rod's own framed reel (halibut.py)."""
         ex = None
         try:
-            if strip_rgb is not None and strip_rgb.shape[0] >= 12:
+            self._hold = HOLD_FRAMED if framed else HOLD_AFTER
+            if framed:
+                ex = find_badge(strip_rgb, framed) if strip_rgb is not None else None
+            elif strip_rgb is not None and strip_rgb.shape[0] >= 12:
                 ex = detect_halibut_exclamation(strip_rgb, fish_x)
-            if ex is None and self._skins is not None and track_rgb is not None:
+            if ex is None and not framed and self._skins is not None and track_rgb is not None:
                 ex = self._skins.detect(track_rgb, strip_rgb).excl_x
         except Exception:
             ex = None
@@ -65,37 +75,42 @@ class HarpoonAim:
             else:
                 self._pending, self._pending_hits = ex, 1
             if self._pending_hits >= 2:
-                self._active, self._last_t, self._far_t = ex, now, None
+                self._active, self._last_t = ex, now
                 self._pending, self._pending_hits = None, 0
                 self.confirmed += 1
         else:
             self._pending, self._pending_hits = None, 0
-            if self._active is not None and self._last_t is not None and now - self._last_t > HOLD_AFTER:
-                self._active, self._last_t, self._far_t = None, None, None
+            if self._active is not None and self._last_t is not None and now - self._last_t > self._hold:
+                self._active, self._last_t = None, None
+
+    def _bar_speed(self, bar_c: float, now: float) -> float:
+        h = self._bar_hist
+        if h and now - h[-1][0] > 0.25:
+            h.clear()
+        h.append((now, bar_c))
+        while now - h[0][0] > 0.09:
+            h.pop(0)
+        dt = now - h[0][0]
+        return (bar_c - h[0][1]) / dt if dt >= 0.04 else 0.0
 
     def target(self, fish_x: float, bar_c: float, bar_w: float, now: float) -> float:
-        """Where the bar should aim: the fish, or a point that also covers the (!)."""
+        """Where the middle of the bar should be: a place that covers the fish AND the (!). When
+        they are too far apart it leans towards the (!) and keeps the fish: harpoons don't count
+        without it, and leaving it costs progress and the perfect catch."""
         if self._active is None or bar_w <= 0:
             return fish_x
         ex = self._active
         half = bar_w * 0.5
-        m = min(0.026, bar_w * 0.10)
-        lo = max(half, max(fish_x, ex) - (half - m))
-        hi = min(1.0 - half, min(fish_x, ex) + (half - m))
-        if lo <= hi:                                   # both fit with margin: park calmly
-            mid = 0.5 * (lo + hi)
-            c = max(lo, min(hi, bar_c))
-            self._far_t = None
-            return 0.72 * c + 0.28 * mid
-        if abs(ex - fish_x) <= bar_w * 0.92:           # tight fit: centre between them
-            self._far_t = None
-            return max(half, min(1.0 - half, 0.5 * (fish_x + ex)))
-        if not self.sure:                              # far (!) and not sure it's a Halibut
+        safe = min(ON_FISH, half * 0.4)
+        near, far = fish_x - (half - safe), fish_x + (half - safe)       # the bar holds the fish
+        # (framed reel: they come down up to 0.07 either side of the (!))
+        m = min(0.07, bar_w * 0.18) if self._hold == HOLD_FRAMED else min(0.026, bar_w * 0.10)
+        lo, hi = max(near, ex - (half - m)), min(far, ex + (half - m))   # ... and the (!)
+        if lo <= hi:
+            c = max(lo, min(hi, fish_x))               # room for the fish: it may swim off
+        elif not self.sure:                            # far (!) and not sure it's a Halibut
             return fish_x
-        if self._far_t is None:
-            self._far_t = now
-        if now - self._far_t <= 1.15:                  # reach for it briefly, edge toward fish
-            toward = 1.0 if fish_x > ex else -1.0
-            edge = max(0.02, half - min(0.038, bar_w * 0.14))
-            return max(half, min(1.0 - half, ex + toward * edge))
-        return fish_x
+        else:
+            c = far if ex > fish_x else near
+        c -= BRAKE_LEAD * self._bar_speed(bar_c, now)
+        return max(half, min(1.0 - half, c))

@@ -367,7 +367,8 @@ def test_harpoon_target_and_expiry():
     assert not a.active and a.target(.3, .5, .3, 1.0) == .3
     s = HarpoonAim(always_sure=True)
     s._active, s._last_t = 0.1, 0.0
-    assert s.target(.9, .5, .2, 0.0) < .3 and s.target(.9, .5, .2, 1.2) == .9    # reaches 1.15 s, then back
+    t = s.target(.7, .5, .2, 0.0)                          # too far apart: leans over, keeps the fish
+    assert .6 < t < .7 and t + .1 > .7 + .03
     a = HarpoonAim()
     for i in range(3):
         assert not a.sure
@@ -412,6 +413,133 @@ def test_harpoon_quiet_on_plain_scenes():
             for sure in (False, True):
                 img, box = halibut(scene(W, H, base, 14).copy(), "default", .5, .3, .65, None)
                 assert not _look(img, box, .5, sure).active, (W, base, sure)
+
+
+REEL = {   # cut from real reels with the rod: fish, bar left, bar right, progress, (!)
+    "start": (.500, .301, .699, .14, None), "badge_far": (.500, .20, .60, .27, .254),
+    "slash": (.305, .0, .395, .70, None), "badge_near": (.298, .0, .395, .89, .402),
+    "gap": (.445, .0, .395, .21, None)}
+
+
+def _real(name, W, H):
+    """A real frame, put where it was on a window of W x H."""
+    from PIL import Image
+    from autofisch.vision import ReelVision
+    pic = Image.open(os.path.join(ROOT, "tests", "halibut", name + ".png")).convert("RGB")
+    k = H / 1369
+    pic = np.asarray(pic.resize((round(pic.width * k), round(pic.height * k)), Image.LANCZOS))
+    X, Y, w, h = ReelVision.search_region(W, H)
+    img = scene(W, H, (100, 135, 160), 4)[Y:Y + h, X:X + w].copy()
+    x, y = round(W / 2 - X - 556 * k), min(h - pic.shape[0], round(90 * k))
+    img[y:y + pic.shape[0], x:x + pic.shape[1]] = pic
+    return img, X
+
+
+def test_halibut_reads_its_real_framed_reel():
+    from autofisch.halibut import HalibutVision, find_badge, read_progress
+    for W, H in ((2560, 1369), (1920, 1080), (1600, 900), (1280, 720)):
+        for name in ("start", "badge_far", "gap", "badge_near", "slash"):
+            fish, bl, br, prog, badge = REEL[name]
+            if name != "slash":                       # that one follows badge_near: same place
+                v = HalibutVision()
+            img, X = _real(name, W, H)
+            r = v.analyze(img, W, H, X)
+            k, d = (name, W, r.reason, r.det), r.det
+            assert r.present and v.own, k
+            assert abs(d.fish_x - fish) < .02 and abs(d.bar_right - d.bar_left - .397) < .02, k
+            if name != "badge_far":
+                assert abs(d.bar_left - bl) < .02 and abs(d.bar_right - br) < .02, k
+            p = read_progress(img, r)
+            assert p is not None and abs(p - prog) < .05, (k, p)
+            (y0, y1), (x0, x1) = r.track_rows, r.track_cols
+            th = y1 - y0 + 1
+            ex = find_badge(img[max(0, y0 - int(3.2 * th)):y0, x0:x1], th)
+            assert (ex is None) == (badge is None) and (ex is None or abs(ex - badge) < .02), (k, ex)
+
+
+def test_halibut_leans_to_the_real_badge_in_the_engine():
+    """Whole engine on real frames: it sees the (!) and aims so the bar covers it and the fish."""
+    for name in ("badge_far", "badge_near"):
+        g = _wire_real("halibut_harpoon")
+        reel, X = _real(name, 1280, 720)
+        img = scene(1280, 720, (100, 135, 160), 4).copy()
+        img[int(720 * .66):int(720 * .66) + reel.shape[0], X:X + reel.shape[1]] = reel
+        g.frame = lambda: img
+        seen, orig = [], HarpoonAim.target
+        HarpoonAim.target = lambda s, f, c, w, now: seen.append((s._active, f, w, orig(s, f, c, w, now))) or seen[-1][-1]
+        try:
+            b = E.FischEngine(cfg("halibut_harpoon"))
+            b.start()
+            time.sleep(2.0)
+            b.stop()
+        finally:
+            HarpoonAim.target = orig
+        fish, _, _, _, badge = REEL[name]
+        assert len(seen) > 10, (name, "never saw the (!)", b.get_telemetry())
+        ex, f, w, t = seen[-1]
+        assert abs(ex - badge) < .02 and abs(f - fish) < .02, seen[-1]
+        assert t - w / 2 <= min(f, ex) and t + w / 2 >= max(f, ex), seen[-1]
+
+
+def _raw(name):
+    from PIL import Image
+    return np.asarray(Image.open(os.path.join(ROOT, "tests", "halibut", name + ".png")).convert("RGB")).copy()
+
+
+def test_halibut_falling_harpoon_is_not_the_fish():
+    """Live: a slash hid the marker while a harpoon came down far from it, and it took that one."""
+    from autofisch.halibut import HalibutVision
+    v = HalibutVision()
+    a, b = _raw("steal_a"), _raw("steal_b")
+    assert abs(v.analyze(a, 2560, 1369, 614, 107).det.fish_x - .5) < .01
+    for _ in range(10):
+        r = v.analyze(b, 2560, 1369, 614, 194)
+        assert r.present and abs(r.det.fish_x - .5) < .02, r.det
+
+
+def test_halibut_badge_behind_the_fish_and_blue_water():
+    from autofisch.halibut import HalibutVision, find_badge
+    img = _raw("hidden")
+    r = HalibutVision().analyze(img, 2560, 1369, 614, 107)
+    assert r.present, r.reason
+    (y0, y1), (x0, x1) = r.track_rows, r.track_cols
+    th = y1 - y0 + 1
+    ex = find_badge(img[max(0, y0 - int(3.2 * th)):y0, x0:x1], th)
+    assert ex is not None and abs(ex - .485) < .02, ex
+    rng = np.random.default_rng(1)
+    for base in ((40, 90, 190), (10, 30, 120), (0, 60, 255), (60, 110, 180)):
+        for noise in (0, 8, 25):
+            s = np.clip(np.array(base) + rng.normal(0, noise, (int(3.2 * th), x1 - x0, 1)), 0, 255).astype(np.uint8)
+            assert find_badge(s, th) is None, (base, noise)
+
+
+def test_harpoon_aim_leaves_the_fish_room_and_brakes_early():
+    """Live: the fish swam off while the bar still sat at its far end from it, for the (!)."""
+    from autofisch.harpoon import HOLD_FRAMED
+    def aim(bar, speed, fish=.4, ex=.66):
+        s = HarpoonAim(always_sure=True)
+        s._active, s._last_t, s._hold = ex, 0.0, HOLD_FRAMED
+        for i in range(12):
+            t = s.target(fish, bar + speed * (i - 11) * .015, .4, i * .015)
+        return t
+    still = aim(.58, 0.0)
+    assert .52 < still < .54, still                       # just enough for the (!), not further
+    assert aim(.58, .4) < still - .03 and aim(.50, -.4) > still + .03
+    for fish in np.linspace(.3, .7, 9):
+        for ex in np.linspace(.2, .8, 13):
+            t = aim(.5, 0.0, fish, ex)
+            assert t - .2 < fish < t + .2, (fish, ex, t)
+
+
+def test_halibut_framed_reel_lets_go():
+    from autofisch.halibut import HalibutVision
+    img, X = _real("gap", 1920, 1080)
+    v = HalibutVision()
+    assert v.analyze(img, 1920, 1080, X).present
+    empty = scene(1920, 1080)[-img.shape[0]:, :img.shape[1]].copy()
+    assert not any(v.analyze(empty, 1920, 1080, X).present for _ in range(30)) and not v.own
+    for base in ((14, 16, 28), (30, 30, 34), (93, 100, 119), (222, 200, 150)):      # night too
+        assert not HalibutVision().analyze(scene(1920, 1080, base)[-img.shape[0]:, :img.shape[1]], 1920, 1080, X).present
 
 
 if __name__ == "__main__":

@@ -30,6 +30,7 @@ import numpy as np
 from .config import AppConfig
 from .controller import ReelController
 from .detector import DetectionResult, detect_shake_button
+from .halibut import HalibutVision, read_progress
 from .harpoon import HarpoonAim
 from .lemon import LemonSqueeze, LemonVision
 from .state_machine import BotState, BotTelemetry
@@ -360,14 +361,14 @@ class FischEngine:
         cfg = self.config
         pinion = cfg.detector_mode == "pinion"
         lemon = cfg.detector_mode == LEMON_MODE          # a reel of its own: see lemon.py
-        vision = PinionVision() if pinion else LemonVision() if lemon else ReelVision()
+        vision = PinionVision() if pinion else self._new_vision()
         squeeze = LemonSqueeze()
         # second look while reeling: beams / flashes (Seraphic's Divine Judgement, Voyager...)
         # light up the track and shake the screen, which the strict detector rejects
         vision_loose = None if pinion or lemon else ReelVision(require_dark=False)
         # fresh strict detector (no lock) for when the locked band loses the bar - e.g. the
         # minigame sliding into place at the start of a reel; it re-locks on the right spot
-        vision_relock = None if pinion else LemonVision() if lemon else ReelVision()
+        vision_relock = None if pinion else self._new_vision()
         # follows the reel through slashes, gifts and a see-through bar (Krampus-Kutter ...)
         steady = None if pinion or lemon else SteadyReel()     # (Lemonade's bar keeps changing size)
         proven_t = 0.0                          # when ReelVision last proved the reel itself
@@ -610,7 +611,9 @@ class FischEngine:
                         vr = vision.analyze(img, rw, rh, sx)
                         img_oy = sy
                     recheck = False
-                    if state == BotState.REELING and steady is not None:
+                    # Halibut's framed reel: its reader copes with things in front by itself
+                    framed = getattr(vision, "own", False)
+                    if state == BotState.REELING and steady is not None and not framed:
                         ro = img_oy - sy
                         if vr.present:
                             proven_t = now
@@ -631,9 +634,11 @@ class FischEngine:
                             and vision_relock is not None:
                         img3 = self._grab(sct, rx + sx, ry + sy, sw, sh)
                         vision_relock.reset()
+                        if halibut:
+                            vision_relock.width = vision.width
                         vr3 = vision_relock.analyze(img3, rw, rh, sx)
                         if vr3.present:
-                            if steady is not None:
+                            if steady is not None and not getattr(vision_relock, "own", False):
                                 steady.learn(vr3, img3, 0, now)
                         if vr3.present and not (vr.present and steady is not None and steady.odd(vr3)):
                             img, vr, img_oy = img3, vr3, sy
@@ -642,7 +647,7 @@ class FischEngine:
                     if vr.present and vr.det.bar_width is not None:
                         strict_w = float(vr.det.bar_width)
                         strict_cols = vr.track_cols
-                    if state == BotState.REELING and not vr.present and vision_loose is not None:
+                    if state == BotState.REELING and not vr.present and vision_loose is not None and not framed:
                         # flash / beam / screen shake: full area, relaxed brightness test
                         img2 = self._grab(sct, rx + sx, ry + sy, sw, sh)
                         vr2 = vision_loose.analyze(img2, rw, rh, sx)
@@ -678,6 +683,8 @@ class FischEngine:
             if vr.present:
                 if pinion:
                     p = self._read_progress(img, vr, 1.25)
+                elif getattr(vision, "own", False):
+                    p = read_progress(img, vr)
                 else:
                     p, f = self._find_progress(img, vr, prog_f)
                     if f is not None:
@@ -887,12 +894,15 @@ class FischEngine:
                                             tall[top - tall_y:top - tall_y + rows, tx0:tx1])
                                     else:
                                         strip = self._grab(sct, rx + sx + tx0, ry + top, tx1 - tx0, rows)
-                                    if ext:
+                                    if getattr(vision, "own", False):
+                                        strip = strip[:sh_h]          # right down to the framed track
+                                    elif ext:
                                         strip, trk = strip[:cut], strip[cut:]
                                 except Exception:
                                     strip = None
                                 was = harpoon.confirmed
-                                harpoon.look(strip, det.fish_x, now, trk)
+                                harpoon.look(strip, det.fish_x, now, trk,
+                                             framed=th if getattr(vision, "own", False) else 0)
                                 if harpoon.confirmed > was:
                                     if harpoon.confirmed == 1:
                                         self._set(message="Halibut harpoons spotted - covering the (!)")
@@ -1176,6 +1186,12 @@ class FischEngine:
         self._ensure_rod(sct, rect, equip_first=False)
 
     # ---------------------------------------------------------------- perfect cast
+    def _new_vision(self) -> ReelVision:
+        """The reader for the picked rod's reel (Pinion's Aria has its own way in)."""
+        mode = self.config.detector_mode
+        return LemonVision() if mode == LEMON_MODE else HalibutVision() if mode == "halibut_harpoon" \
+            else ReelVision()
+
     def _reel_showing(self, sct, rect) -> bool:
         """The reel minigame is on screen right now (two looks, same place)."""
         rx, ry, rw, rh = rect
@@ -1183,7 +1199,7 @@ class FischEngine:
         seen = []
         try:
             for _ in range(2):
-                vr = (LemonVision if self.config.detector_mode == LEMON_MODE else ReelVision)().analyze(
+                vr = self._new_vision().analyze(
                     self._grab(sct, rx + sx, ry + sy, sw, sh), rw, rh, sx)
                 if not vr.present:
                     return False
