@@ -96,7 +96,7 @@ DEFAULT_EQUIP = {AUTO: "no-life", "pinion": "pinion", "astraeus_serenade": "astr
                  "masterline": "masterline", "blade_of_glorp": "glorp", "lullaby": "lullaby",
                  "normal_white": ""}
 DEFAULT_EQUIP.update({v[0]: v[1] for v in ROD_PRESETS.values()})
-FISCH_ENGINE_MODES = {AUTO, "pinion", "halibut_harpoon"} | {v[0] for v in ROD_PRESETS.values()}
+FISCH_ENGINE_MODES = {AUTO, "pinion", "halibut_harpoon", "lullaby"} | {v[0] for v in ROD_PRESETS.values()}
 SPEEDS = {   # cast_hold, recast_delay, post_cast, reel_end_grace
     "Turbo": (0.28, 0.68, 0.08, 0.35),
     "Fast": (0.32, 0.75, 0.08, 0.38),

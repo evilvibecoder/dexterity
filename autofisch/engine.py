@@ -33,6 +33,7 @@ from .detector import DetectionResult, detect_shake_button
 from .halibut import HalibutVision, read_progress
 from .harpoon import HarpoonAim
 from .lemon import LemonSqueeze, LemonVision
+from .lullaby import BeatSteer, LullabyVision
 from .state_machine import BotState, BotTelemetry
 from .vision import ReelVision
 from .castmeter import CastMeter
@@ -363,14 +364,16 @@ class FischEngine:
         lemon = cfg.detector_mode == LEMON_MODE          # a reel of its own: see lemon.py
         vision = PinionVision() if pinion else self._new_vision()
         squeeze = LemonSqueeze()
+        lull = cfg.detector_mode == "lullaby"             # metronome: see lullaby.py
+        beat = BeatSteer()
         # second look while reeling: beams / flashes (Seraphic's Divine Judgement, Voyager...)
         # light up the track and shake the screen, which the strict detector rejects
-        vision_loose = None if pinion or lemon else ReelVision(require_dark=False)
+        vision_loose = None if pinion or lemon or lull else ReelVision(require_dark=False)
         # fresh strict detector (no lock) for when the locked band loses the bar - e.g. the
         # minigame sliding into place at the start of a reel; it re-locks on the right spot
-        vision_relock = None if pinion else self._new_vision()
+        vision_relock = None if pinion or lull else self._new_vision()
         # follows the reel through slashes, gifts and a see-through bar (Krampus-Kutter ...)
-        steady = None if pinion or lemon else SteadyReel()     # (Lemonade's bar keeps changing size)
+        steady = None if pinion or lemon or lull else SteadyReel()     # (Lemonade's bar keeps changing size)
         proven_t = 0.0                          # when ReelVision last proved the reel itself
         loose_hits = 0
         session_t0 = time.perf_counter()
@@ -683,6 +686,8 @@ class FischEngine:
             if vr.present:
                 if pinion:
                     p = self._read_progress(img, vr, 1.25)
+                elif lull:
+                    p = vision.progress
                 elif getattr(vision, "own", False):
                     p = read_progress(img, vr)
                 else:
@@ -741,6 +746,7 @@ class FischEngine:
                     strip_top = None
                     harpoon.reset()
                     squeeze.reset()
+                    beat.reset()
                     dry_casts = 0
                     loose_hits = 0
                     strict_w = float(det.bar_width) if det.bar_width is not None else None
@@ -923,14 +929,20 @@ class FischEngine:
                     last_loop_t = loop_t
                     ctrl.latency_extra = max(0.0, min(0.13, 1.8 * (proc_ema + 0.5 * dt_ema) - 0.022
                                                       + (CLICK_LAG if pinion else 0.0)))
-                    out = ctrl.update(cdet, now)
-                    hold = bool(out.hold_mouse)
+                    if lull:
+                        hold = beat.update(det if vr.present else None, vision.metro, now, now - reel_start)
+                        if not hold and now - last_reclick > 0.25:
+                            mouse_up()                # a lost release would keep the bar going right
+                            last_reclick = now
+                    else:
+                        out = ctrl.update(cdet, now)
+                        hold = bool(out.hold_mouse)
                     if lemon and squeeze.update(det, now, vr.present) and not hold:
                         hold = True                       # gathering lemons
                         ctrl.force_hold(now)
                     self._hold(hold)
                     # swallowed-click watchdog
-                    if vr.present and det.bar_center is not None:
+                    if vr.present and det.bar_center is not None and not lull:
                         bar_hist.append((now, det.bar_center, det.bar_left, det.bar_right))
                         while bar_hist and now - bar_hist[0][0] > 0.30:
                             bar_hist.pop(0)
@@ -963,7 +975,7 @@ class FischEngine:
                 self._set(state=state, fps=fps, roblox_found=True, detection=det,
                           holding_mouse=self._mouse_is_down, progress=progress,
                           reel_time=now - reel_start, vision_reason=vr.reason,
-                          message="Reeling")
+                          message=f"Reeling on the beat: {beat.hits} hit, {beat.misses} missed" if lull else "Reeling")
                 self._pace(loop_t, frame_budget)
                 continue
 
@@ -1189,7 +1201,8 @@ class FischEngine:
     def _new_vision(self) -> ReelVision:
         """The reader for the picked rod's reel (Pinion's Aria has its own way in)."""
         mode = self.config.detector_mode
-        return LemonVision() if mode == LEMON_MODE else HalibutVision() if mode == "halibut_harpoon" \
+        return LemonVision() if mode == LEMON_MODE else LullabyVision() if mode == "lullaby" \
+            else HalibutVision() if mode == "halibut_harpoon" \
             else ReelVision()
 
     def _reel_showing(self, sct, rect) -> bool:

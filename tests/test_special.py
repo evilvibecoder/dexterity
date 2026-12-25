@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fakefisch import (Clock, Game, MODE, RES, RODS, SKINS, ROOT, crop, draw, halibut, roi, run_virtual,
                        scene, wire, FakeMSS)
 import numpy as np
-from autofisch import detector as D, engine as E, state_machine as SM
+from autofisch import detector as D, engine as E, lullaby as L, state_machine as SM
 from autofisch.config import AppConfig
 from autofisch.controller import ReelController
 from autofisch.detector import DetectionResult, create_detector
@@ -40,7 +40,7 @@ def test_gui_modes_map_to_a_real_detector():
     prof = re.search(r"ROD_PROFILES = \{(.*?)\n\}", src, re.S).group(1)
     modes = set(re.findall(r':\s*"(\w+)"', prof)) | {"auto"}
     assert modes == set(BOT_MODES) | {"auto", "pinion", "halibut_harpoon"}, modes
-    assert 'FISCH_ENGINE_MODES = {AUTO, "pinion", "halibut_harpoon"}' in src
+    assert 'FISCH_ENGINE_MODES = {AUTO, "pinion", "halibut_harpoon", "lullaby"}' in src
     for m, cls in BOT_MODES.items():
         assert type(create_detector(m)).__name__ == cls, m
     assert len({v[0] for v in ROD_PRESETS.values()}) == len(ROD_PRESETS)
@@ -63,7 +63,7 @@ def _wire_real(mode, bites=True):
 def test_every_mode_starts_and_stops_clean():
     from autofisch.rodpresets import ROD_PRESETS
     modes = [(m, SM.FishingBot) for m in BOT_MODES]
-    modes += [(m, E.FischEngine) for m in ["auto", "pinion", "halibut_harpoon"] + [v[0] for v in ROD_PRESETS.values()]]
+    modes += [(m, E.FischEngine) for m in ["auto", "pinion", "halibut_harpoon", "lullaby"] + [v[0] for v in ROD_PRESETS.values()]]
     for m, cls in modes:
         for preview in (True, False):
             g = _wire_real(m)
@@ -318,6 +318,252 @@ def test_brief_occlusion_does_not_end_the_reel():
             g = Game(Clock(), rod, forever=True, blackout=(1.5, 1.5 + gap))
             b = run_virtual(g, cfg(rod), 5)
             assert "RECAST_DELAY" not in names(b), (rod, gap, b.states)
+
+
+# ---------------------------------------------------------------- 4b. Lullaby in FischEngine (lullaby.py)
+LIT = ((0, 18), (80, 100), (162, 180))
+
+
+def _needle(t, dps=232.0, start=40.0):
+    """True needle angle: swings between SWING_LO and SWING_HI at one speed."""
+    span = L.SWING_HI - L.SWING_LO
+    u = (start - L.SWING_LO + dps * t) % (2 * span)
+    return L.SWING_LO + min(u, 2 * span - u)
+
+
+def _ring(t, rng, needle=True):
+    """Ring brightness over lullaby.ANG: black, lit sections, a needle about 8 degrees wide."""
+    r = np.full(L.ANG.size, 12.0) + rng.normal(0, 2, L.ANG.size)
+    if needle:
+        r[np.abs(L.ANG - _needle(t)) <= 4] = 150.0
+    for a, b in LIT:
+        r[(L.ANG >= a) & (L.ANG <= b)] = 215.0
+    return r
+
+
+def _is_lit(a, slack=0.0):
+    return any(lo - slack <= a <= hi + slack for lo, hi in LIT)
+
+
+def test_lullaby_metronome_locks_and_predicts():
+    rng, m = np.random.default_rng(1), L.Metronome()
+    errs = []
+    for i in range(int(4.0 * 60)):
+        t = i / 60
+        m.look(_ring(t, rng), t)
+        if t > 1.5:
+            assert m.sure, t
+            errs += [abs(m.angle(t + d) - _needle(t + d)) for d in (0.0, 0.055, 0.3)]
+    assert max(errs) < 5, max(errs)
+    assert abs(m.speed - 232) < 8, m.speed
+    z = m.zones()
+    assert len(z) == 3, z
+    for (lo, hi), (a, b) in zip(z, LIT):
+        assert abs(lo - a) <= 3 and abs(hi - b) <= 3, z
+
+
+def test_lullaby_metronome_survives_a_blocked_ring():
+    """0.3 s without a usable ring: not looked at (ring not found), black, or flashed over."""
+    for kind in ("unseen", "black", "flash"):
+        rng, m = np.random.default_rng(2), L.Metronome()
+        errs = []
+        for i in range(int(4.0 * 60)):
+            t = i / 60
+            if 2.0 <= t < 2.3:
+                if kind != "unseen":
+                    m.look(np.full(L.ANG.size, 5.0 if kind == "black" else 235.0), t)
+            else:
+                m.look(_ring(t, rng), t)
+            if t >= 2.0:
+                errs.append(abs(m.angle(t) - _needle(t)))
+                assert m.sure, (kind, t)
+        assert max(errs) < 5, (kind, max(errs))
+        assert len(m.zones()) == 3, (kind, m.zones())
+
+
+class _BarSim:
+    """The bar as BeatSteer models it: pushes, late reaction, bounce at the ends."""
+    def __init__(self, x=.5, width=.3):
+        self.x, self.v, self.w, self.cmd = x, 0.0, width, [(-9.0, False)]
+
+    def step(self, t, dt, hold, frozen=False):
+        self.cmd.append((t, hold))
+        if frozen:
+            return
+        felt = [h for a, h in self.cmd if a <= t - L.BeatSteer.BAR_LAG][-1]
+        self.v += (1.0 if felt else -0.95) * dt
+        self.x += self.v * dt
+        lo, hi = self.w / 2, 1 - self.w / 2
+        if not lo <= self.x <= hi:
+            self.x, self.v = min(max(self.x, lo), hi), -.45 * self.v
+
+    def det(self, fish):
+        return DetectionResult(active=True, bar_detected=True, fish_detected=True, fish_x=fish, fish_confidence=.95,
+                               bar_center=self.x, bar_width=self.w, bar_left=self.x - self.w / 2,
+                               bar_right=self.x + self.w / 2)
+
+
+def _steer(fish, secs, x=.5, width=.3, seen=True, frozen=0.0, dt=1 / 60, ready=True):
+    """[(t, held, bar, fish, needle when the click arrives)] of one simulated reel."""
+    rng, m, b, s = np.random.default_rng(3), L.Metronome(), L.BeatSteer(), _BarSim(x, width)
+    if ready:
+        for i in range(120):
+            m.look(_ring(i * dt - 2.0, rng), i * dt - 2.0)
+    out = []
+    for i in range(int(secs / dt)):
+        t = i * dt
+        if seen:
+            m.look(_ring(t, rng), t)
+        f = fish(t)
+        on = b.update(s.det(f), m, t, t)
+        out.append((t, on, s.x, f, _needle(t + b.CLICK_AHEAD)))
+        s.step(t, dt, on, t < frozen)
+    return out, b
+
+
+def _downs(log):
+    return [q for p, q in zip([(0, False)] + log, log) if q[1] and not p[1]]
+
+
+def test_lullaby_steers_on_the_beat():
+    for name, fish in (("still", lambda t: .5), ("slow", lambda t: .5 + .2 * np.sin(.7 * t)),
+                       ("jumps", lambda t: (.45, .62, .5, .36)[int(t / 2.5) % 4])):
+        log, b = _steer(fish, 12.0)
+        late = [q for q in log if q[0] > 2.0]
+        inside = np.mean([abs(q[2] - q[3]) <= .15 for q in late])
+        downs = [q for q in _downs(log) if q[0] > 1.1]
+        off = [q for q in downs if not _is_lit(q[4], 1.0)]
+        assert inside > .9, (name, inside)
+        assert len(downs) >= 10 and len(off) <= 1, (name, len(downs), [(round(q[0], 2), round(q[4])) for q in off])
+        assert b.hits >= 10 and b.misses <= 1, (name, b.hits, b.misses)
+
+
+def test_lullaby_does_not_hold_forever_without_a_needle():
+    """Metronome not known, fish left of the bar: let go at once and mostly stay up."""
+    m = L.Metronome()
+    assert not m.sure
+    b, s = L.BeatSteer(), _BarSim(.7)
+    for i in range(30):                                   # already holding for the fish on the right
+        t = i / 60
+        b.update(s.det(.95), m, t, 5 + t)
+    assert b.holding
+    t0, held = 0.5, []
+    for i in range(90):
+        t = t0 + i / 60
+        on = b.update(s.det(.2), m, t, 5 + t)
+        held.append(on)
+        s.step(t, 1 / 60, on)
+    first = held.index(False) / 60
+    assert first <= .2, first
+    assert np.mean(held[held.index(False):60]) < .25, np.mean(held)
+
+
+def test_lullaby_no_presses_while_the_bar_is_frozen():
+    for f in (.2, .5, .9):
+        log, _ = _steer(lambda t: f, 1.0, x=.5, frozen=1.0)
+        assert not any(q[1] for q in log), (f, [q[0] for q in log if q[1]][:3])
+
+
+def test_lullaby_no_new_press_without_a_detection():
+    rng, m = np.random.default_rng(4), L.Metronome()
+    for i in range(120):
+        m.look(_ring(i / 60, rng), i / 60)
+    assert m.sure
+    b, s = L.BeatSteer(), _BarSim(.3)
+    assert not b.update(None, m, 2.0, 5.0)                # nothing seen at all yet
+    asked = 0
+    for i in range(120):                                  # ends anywhere in the swing
+        t = 2.0 + i / 60
+        b.reset()
+        for k in range(6, 0, -1):
+            b._bar.append((t - k / 60, .3 + .001 * k)), b._fish.append((t - k / 60, .8))
+        b._half = .15
+        asked += m.in_zone(t + b.CLICK_AHEAD) is not None
+        assert not b.update(None, m, t, 5.0), t
+    assert asked > 20
+    b.reset()
+    assert any(b.update(s.det(.8), m, 2 + i / 60, 5 + i / 60) for i in range(60))      # (it would with one)
+
+
+def _lull_frame(W, H, fish=.42, bar=(.30, .62), prog=.4, needle=130.0, bar_rgb=(235, 214, 190), seed=0,
+                dial=True):
+    """The search region of a Lullaby reel, drawn from the sizes in lullaby.py."""
+    X, Y, w, h = L.LullabyVision.search_region(W, H)
+    s, rng = H / L.REF_H, np.random.default_rng(seed)
+    img = np.clip(np.array([118, 124, 130]) + rng.normal(0, 4, (h, w, 3)), 0, 255)
+    top, cx = int(round(230 * s)), W / 2 - X
+    x0, n = cx - L.TRACK_W * s / 2, L.TRACK_W * s
+    yy, xx = np.mgrid[0:h, 0:w]
+    r, a = np.hypot(xx - cx, top - yy), np.degrees(np.arctan2(top - yy, cx - xx))
+    ring = (r >= (L.RING_IN - 3) * s) & (r <= (L.RING_OUT + 3) * s) & (yy < top) & dial
+    img[ring] = 10
+    img[ring & (np.abs(a - needle) <= 3)] = 235
+    for lo, hi in LIT:
+        img[ring & (a >= lo) & (a <= hi)] = 225
+
+    def box(xa, xb, ya, yb, c):
+        img[int(round(top + ya * s)):int(round(top + yb * s)), int(round(xa)):int(round(xb)) + 1] = c
+    box(x0 - 4 * s, x0 + n + 4 * s, -3, L.TRACK_H + 3, 245)                       # white frame
+    box(x0, x0 + n, 3, L.TRACK_H - 2, L.TRACK_RGB)
+    box(x0 + bar[0] * n, x0 + bar[1] * n, 3, L.TRACK_H - 2, bar_rgb)
+    box(x0 + fish * n - 4 * s, x0 + fish * n + 4 * s, -20, L.TRACK_H + 17, 30)   # marker
+    box(cx - 284 * s, cx + 284 * s, 82, 95, 40)                                   # progress
+    box(cx - 284 * s, cx + (2 * prog - 1) * 284 * s, 82, 95, 230)
+    return img.astype(np.uint8), X, (x0, n)
+
+
+SIZES = ((2560, 1369), (1920, 1009), (1366, 705))
+
+
+def test_lullaby_vision_sees_nothing_in_plain_frames():
+    assert L.LullabyVision.search_region(2560, 1369)[2:] == (1331, 424)
+    rng = np.random.default_rng(5)
+    for W, H in SIZES:
+        X, Y, w, h = L.LullabyVision.search_region(W, H)
+        shape = (h, w, 3)
+        frames = [np.full(shape, v, np.uint8) for v in (0, 12, 60, 128, 255)]
+        frames += [rng.integers(0, 256, shape, np.uint8), rng.integers(0, 30, shape, np.uint8),
+                   np.clip(rng.normal(120, 25, shape), 0, 255).astype(np.uint8)]
+        for i, img in enumerate(frames):
+            v = L.LullabyVision()
+            for k in range(3):
+                v.clock = k / 60
+                r = v.analyze(img, W, H, X)
+                assert not r.present and not v.own and not v.dial, (W, H, i)
+
+
+def test_lullaby_vision_needs_the_black_ring():
+    for W, H in SIZES:                                    # a framed track alone is another rod's reel
+        for dial in (True, False):
+            img, X, _ = _lull_frame(W, H, dial=dial)
+            v = L.LullabyVision()
+            v.clock = 0.0
+            assert v.analyze(img, W, H, X).present == dial and v.dial == dial, (W, H, dial)
+
+
+def test_lullaby_vision_reads_bar_fish_and_progress():
+    for W, H in SIZES:
+        v = L.LullabyVision()
+        k = 0
+        for rgb in ((235, 214, 190), (98, 90, 112)):                 # fish inside / bar turned dark
+            for fish, bar, prog in ((.42, (.30, .62), .4), (.52, (.36, .68), .7), (.25, (.36, .68), .55),
+                                    (.80, (.36, .68), .15)):
+                for _ in range(4):
+                    k += 1
+                    v.clock = k / 60
+                    img, X, (x0, n) = _lull_frame(W, H, fish, bar, prog, _needle(k / 60), rgb, k)
+                    r = v.analyze(img, W, H, X)
+                    d, at = r.det, (W, H, rgb, fish, bar)
+                    assert r.present and v.dial, (at, r.reason)
+                assert d.fish_confidence > .5 and abs(d.fish_x - fish) < .01, (at, d.fish_x, d.fish_confidence)
+                assert abs(d.bar_left - bar[0]) < .012 and abs(d.bar_right - bar[1]) < .012, (at, d.bar_left, d.bar_right)
+                assert v.progress is not None and abs(v.progress - prog) < .02, (at, v.progress)
+        for rgb in ((235, 214, 190), (98, 90, 112)):                 # also as the very first frame
+            v = L.LullabyVision()
+            v.clock = 0.0
+            img, X, _ = _lull_frame(W, H, bar_rgb=rgb)
+            r = v.analyze(img, W, H, X)
+            assert r.present and abs(r.det.bar_center - .46) < .012 and abs(r.det.fish_x - .42) < .01, (W, H, rgb, r.reason)
 
 
 # ---------------------------------------------------------------- 5. Halibut

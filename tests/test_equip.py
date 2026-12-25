@@ -434,7 +434,7 @@ def set_rod_doesnt_leave_slow_rod_wait_behind():
 
 @test
 def f7_stops_special_rod_equip():
-    a = app("lullaby"); a.cfg.auto_equip = True; made = []
+    a = app("masterline"); a.cfg.auto_equip = True; made = []    # a rod that still runs on FishingBot
     class Eng(E.FischEngine):
         def __init__(s, *x): super().__init__(*x); made.append(s)
         def _equip_from_bag(s, *x): s._stop.wait(1.5); return False
