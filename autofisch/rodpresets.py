@@ -15,7 +15,7 @@ change them. Rods whose minigame is a different game altogether (Pinion's notes,
 harpoons, Lullaby's metronome, Astraeus, Olympian, Masterline, Glorp) keep their own profiles
 in fisch_macro.ROD_PROFILES. Rods here with a reel of their own: Lemonade Serenade (lemon.py),
 Fallen Divinity, Black Fairy, Apollo's Sunshot (skins.py), Requiem (skins.py, requiem.py), Bellona's Waraxe (waraxe.py), Stellarwave Melody
-(stellar.py), Oppressor (oppressor.py). Not supported: Tranquility Rod (4-lane rhythm game).
+(stellar.py), Oppressor (oppressor.py), D.R.E.D. (dred.py). Not supported: Tranquility Rod (4-lane rhythm game).
 """
 from __future__ import annotations
 
@@ -60,6 +60,7 @@ ROD_PRESETS: Dict[str, RodPreset] = {
                          "two fish at once: left button for the left one, right button for the right one"),
     "Stellarwave Melody": ("rod:stellarwave_melody", "stellarwave melody", 88, None,
                            "clicks the zodiac signs in order while it keeps the fish covered"),
+    "D.R.E.D.": ("rod:dred", "d.r.e.d", 145, None, "two fish at once: keeps both on the bar"),
     "Oppressor": ("rod:oppressor", "oppressor", 300, 0.10,
                   "covers the landing spot and parries with a right click"),
     "Ancient Idol Rod": ("rod:ancient_idol", "ancient idol", 80, None,

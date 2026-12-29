@@ -11,6 +11,7 @@ from typing import Dict, Optional, Tuple
 import mss
 import numpy as np
 
+from .catchtext import CatchJudge
 from .config import AppConfig
 from .controller import ControlOutput, ReelController
 from .detector import (
@@ -55,6 +56,7 @@ class BotTelemetry:
     detection: DetectionResult = field(default_factory=DetectionResult)
     control: Optional[ControlOutput] = None
     message: str = "Ready. Press Start."
+    lost: int = 0
 
 
 class FishingBot:
@@ -67,6 +69,7 @@ class FishingBot:
 
         self._lock = threading.Lock()
         self._telemetry = BotTelemetry()
+        self.judge = CatchJudge()       # was it really caught? see catchtext.py
         self._stop_event: threading.Event = threading.Event()
         self._run_id: int = 0
         self._thread: Optional[threading.Thread] = None
@@ -105,6 +108,7 @@ class FishingBot:
                 detection=self._telemetry.detection,
                 control=self._telemetry.control,
                 message=self._telemetry.message,
+                lost=self._telemetry.lost,
             )
 
     def start(self, preview_only: bool = False) -> None:
@@ -150,6 +154,12 @@ class FishingBot:
             holding_mouse=False,
             message="Stopped.",
         )
+
+    def _count(self, change: Tuple[int, int]) -> int:
+        with self._lock:
+            self._telemetry.catches = max(0, self._telemetry.catches + change[0])
+            self._telemetry.lost = max(0, self._telemetry.lost + change[1])
+            return self._telemetry.catches
 
     def reset_catches(self) -> None:
         with self._lock:
@@ -409,6 +419,13 @@ class FishingBot:
             with mss_cls() as sct:
                 while not stop_ev.is_set():
                     loop_t0 = time.perf_counter()
+                    done = self._count(self.judge.poll())
+                    limit = int(self.config.max_catches)
+                    if limit > 0 and done >= limit and state != BotState.REELING and not preview_only:
+                        self._mode = "stopped"
+                        self._set_telemetry(run_id=run_id, state=BotState.STOPPED, holding_mouse=False,
+                                            message=f"Done - {limit} catches")
+                        break
                     # Support live hot-swap of Profil Rod while Preview/Auto is running
                     with self._lock:
                         cur_det = self._detector
@@ -954,9 +971,8 @@ class FishingBot:
                             # Minigame ended cleanly
                             self._set_mouse(False)
                             detector.set_reeling(False)
-                            with self._lock:
-                                self._telemetry.catches += 1
-                                total_catches = self._telemetry.catches
+                            total_catches = self._count(self.judge.open(roblox_rect, None) if roblox_rect
+                                                        else (1, 0))
 
                             # Check target catch limit (0 = unlimited)
                             limit = int(self.config.max_catches)
@@ -987,7 +1003,8 @@ class FishingBot:
                             detection=det,
                             control=None,
                             message=(
-                                "Caught! Recasting..."
+                                "Reel over - recasting" if self.judge.busy
+                                else "Caught! Recasting..."
                                 if delay <= 0.01
                                 else f"Caught! Recasting in {delay:.2f}s..."
                             ),
@@ -1010,6 +1027,7 @@ class FishingBot:
         finally:
             if not preview_only:
                 self._safe_release_inputs()
+            self._count(self.judge.close())
             end_high_res_timer()
 
     def _lullaby_real(self, det: DetectionResult, last_ang: Optional[float]):

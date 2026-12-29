@@ -90,6 +90,7 @@ class AppConfig:
     expected_bar_width: float = 0.0        # from the rod preset (0 = unknown)
     lower_graphics: bool = False           # Shift+F10 a few times when starting
     reel_fit: list = field(default_factory=list)    # auto scale: see fit.py (empty = the usual place)
+    custom_rod: dict = field(default_factory=dict)  # colours picked by the player: see customrod.py
     zoom_in_start: bool = False            # scroll the camera in when starting
 
     # First-run onboarding tutorial popup (shown once until skipped/completed)

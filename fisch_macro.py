@@ -1,5 +1,5 @@
 """
-Dexterity v1.3.3  -  Fisch auto fish, by elderclock
+Dexterity v1.3.1  -  Fisch auto fish, by elderclock
 
 Macro for the Roblox game Fisch. It only reads the screen and sends normal
 mouse / keyboard input; it never touches the game's memory.
@@ -46,6 +46,9 @@ import customtkinter as ctk
 from autofisch.config import AppConfig, RoiConfig
 from autofisch.engine import FischEngine
 from autofisch.fit import AutoScale, fits, valid as valid_fit
+from autofisch.customrod import (CUSTOM_MODE, Recorder as CustomRecorder, bar_rows as custom_rows, clean as custom_clean, held_rod,
+                                 on_reel,
+                                 pick as custom_pick, ready as custom_ready, unpack as custom_unpack)
 from autofisch.angler import AutoAngler
 from autofisch.appraise import AutoAppraiser, to_rel
 from autofisch.mutations import ATTRIBUTES, EVENT_MUTATIONS, MUTATIONS
@@ -63,7 +66,7 @@ from autofisch.win32_utils import (
 )
 
 APP_NAME = "Dexterity"
-VERSION = "1.3.3"
+VERSION = "1.3.1"
 AUTHOR = "elderclock"
 BETA_TESTERS = ("noe_mei", "w1se")       # shown on the Credits page
 
@@ -90,6 +93,7 @@ KEYBINDS = (("run", "Start / stop fishing", None, VK_F6),
 AUTO = "auto"
 ROD_PROFILES = {
     "Auto / any rod (recommended)": AUTO,
+    "Custom rod (set up your own)": CUSTOM_MODE,
     "Pinion's Aria (beta)": "pinion",
     "Astraeus Serenade (special)": "astraeus_serenade",
     "Halibut Harpoon (special)": "halibut_harpoon",
@@ -106,12 +110,12 @@ for _lab, (_mode, _eq, _lure, _ctl, _note) in ROD_PRESETS.items():
 ROD_PROFILES["Legacy white-bar detector"] = _legacy
 PROFILE_LABEL = {v: k for k, v in ROD_PROFILES.items()}
 # what auto-equip types into the Equipment Bag search for each preset (editable on Home)
-DEFAULT_EQUIP = {AUTO: "no-life", "pinion": "pinion", "astraeus_serenade": "astraeus",
+DEFAULT_EQUIP = {AUTO: "no-life", CUSTOM_MODE: "", "pinion": "pinion", "astraeus_serenade": "astraeus",
                  "halibut_harpoon": "halibut", "olympian_godbreaker": "olympian",
                  "masterline": "masterline", "blade_of_glorp": "glorp", "lullaby": "lullaby",
                  "normal_white": ""}
 DEFAULT_EQUIP.update({v[0]: v[1] for v in ROD_PRESETS.values()})
-FISCH_ENGINE_MODES = {AUTO, "pinion", "halibut_harpoon", "lullaby"} | {v[0] for v in ROD_PRESETS.values()}
+FISCH_ENGINE_MODES = {AUTO, CUSTOM_MODE, "pinion", "halibut_harpoon", "lullaby"} | {v[0] for v in ROD_PRESETS.values()}
 SPEEDS = {   # cast_hold, recast_delay, post_cast, reel_end_grace
     "Turbo": (0.28, 0.68, 0.08, 0.35),
     "Fast": (0.32, 0.75, 0.08, 0.38),
@@ -310,6 +314,9 @@ def clean_config(cfg, fallback=None):
         if k == "reel_fit":                      # auto scale's measurement: whole or not at all
             setattr(cfg, k, list(v) if valid_fit(v) else [])
             continue
+        if k == "custom_rod":
+            setattr(cfg, k, custom_clean(v) if v else {})
+            continue
         num = isinstance(v, (int, float)) and not isinstance(v, bool)
         if isinstance(d, bool) or isinstance(d, str):
             ok = type(v) is type(d)
@@ -383,18 +390,20 @@ def clean_ui(d):
                         ("style", CONTROL_STYLES, "Balanced")):
         if d.get(k) not in ok:
             d[k] = dflt
-    d.setdefault("topmost", True)
+    d.setdefault("topmost", False)
     d.setdefault("debug", True)
     return d
 
 
 def load_ui():
-    d = {"theme": DEFAULT_THEME, "speed": "Medium", "style": "Balanced", "topmost": True,
+    d = {"theme": DEFAULT_THEME, "speed": "Medium", "style": "Balanced", "topmost": False,
          "debug": True, "ui_v": 6}
     try:
         d.update(json.loads(UI_FILE.read_text(encoding="utf-8")))
     except Exception:
         pass
+    if d.get("top_off") is not True:       # on by default until 1.3.1: off once, then as the player sets it
+        d["topmost"], d["top_off"] = False, True
     d["upgraded"] = d.get("ui_v") != 6
     if d["upgraded"]:               # upgrading from v5: keep theme, refresh the rest
         d["ui_v"] = 6
@@ -1764,6 +1773,8 @@ class App:
                       text_color=C["accent_t"], font=F(12, "bold"),
                       command=self.export_settings).pack(side="right", padx=(0, 8))
         self.header(f, "SPECIAL RODS")
+        r = self.row(f, "Custom rod", "For rods and skins with their own bar: reel in one fish and Dexterity learns it")
+        self.button(r, "Set up...", self.open_custom, width=110).pack(side="right")
         self.switch(f, "Halibut Harpoon: chase the (!) harpoons", lambda: self.cfg.halibut_auto_crit,
                     lambda v: setattr(self.cfg, "halibut_auto_crit", v),
                     sub="Halibut profile only: moves the bar under the (!) marks, keeps the fish inside")
@@ -1891,8 +1902,9 @@ class App:
                  + (f"  (auto-equip on: {self.cfg.equip_rod})" if self.cfg.auto_equip and self.cfg.equip_rod
                     else "" if self.cfg.auto_equip else "  (auto-equip off)"))
         if mode not in FISCH_ENGINE_MODES:
-            self.log("Not used with this rod: perfect cast, hotbar item, rod re-check, graphics / zoom. "
-                     "Fish that get away are counted as catches.")
+            self.log("Not used with this rod: perfect cast, hotbar item, rod re-check, graphics / zoom.")
+        if mode == CUSTOM_MODE and not getattr(self, "_from_setup", False):
+            self.open_custom()
 
     # ----------------------------------------------------------------- auto appraise (gamepass)
     def _or_key(self, name):
@@ -2094,6 +2106,277 @@ class App:
                      text_color=C["muted"], font=F(11), height=18).pack(anchor="w", padx=12)
         prog.pack(anchor="w", padx=12, pady=(0, 10))
         tick()
+
+    # ----------------------------------------------------------------- a rod profile of the player's own
+    def open_custom(self):
+        """Set up a rod with its own bar: reel in one fish by hand, say yes. Clicking colours is only the backup."""
+        if getattr(self, "cust_win", None) is not None:
+            try:
+                self.cust_win.deiconify()
+                self.cust_win.lift()
+                return
+            except Exception:
+                self.cust_win = None
+        import numpy as np
+        from PIL import Image, ImageTk
+        from autofisch.learnrod import NEED, by_hand, learn
+        w = ctk.CTkToplevel(self.root)
+        w.title(f"{APP_NAME} - Custom rod")
+        w.geometry("700x430")
+        self.paint_first(w)
+        w.configure(fg_color=C["bg"])
+        w.transient(self.root)               # stays above the macro, but not above the game
+        self.cust_win = w
+        st = {"rec": None, "shots": [], "size": None, "job": 0, "res": None, "i": 0, "k": 1.0, "step": "",
+              "bar": [], "fish": [], "ids": [], "skin": False}
+        names = {m: n for m, n in DEFAULT_EQUIP.items() if n and m != AUTO}
+        live = lambda: self.cust_win is w
+
+        def quiet():                         # nothing of the last step goes on
+            st["job"] += 1
+            for a in st["ids"]:
+                try:
+                    w.after_cancel(a)
+                except Exception:
+                    pass
+            st["ids"] = []
+            if st["rec"] is not None:
+                st["rec"].stop()
+                st["rec"] = None
+                self.root.attributes("-topmost", self.ui["topmost"])
+
+        def closed():
+            quiet()
+            self.cust_win = None
+            w.destroy()
+        w.protocol("WM_DELETE_WINDOW", closed)
+        box = ctk.CTkFrame(w, fg_color=C["card"], corner_radius=C["radius"])
+        box.pack(fill="both", expand=True, padx=12, pady=12)
+        head = ctk.CTkLabel(box, text="", text_color=C["text"], font=F(19, "bold"))
+        head.pack(pady=(18, 2), padx=20)
+        sub = ctk.CTkLabel(box, text="", text_color=C["muted"], font=F(13), justify="center", wraplength=610)
+        sub.pack(padx=20)
+        pic = tk.Canvas(box, width=640, height=206, bg=C["card2"], highlightthickness=0)
+        sl = ctk.CTkSlider(box, from_=0, to=1, number_of_steps=1, button_color=C["accent"], progress_color=C["accent"],
+                           button_hover_color=C["accent_h"], fg_color=C["card2"], width=640,
+                           command=lambda v: look(int(round(v))))
+        foot = ctk.CTkFrame(box, fg_color="transparent")
+        foot.pack(side="bottom", pady=(8, 18))
+
+        def step(name, title, text, buttons, picture=False, slider=False):
+            st["step"] = name
+            head.configure(text=title)
+            sub.configure(text=text)
+            pic.pack_forget()
+            sl.pack_forget()
+            if picture:
+                pic.pack(pady=(12, 4))
+                pic.configure(cursor="tcross" if name == "click" else "")
+            if slider:
+                sl.pack(pady=(2, 0))
+            for ch in foot.winfo_children():
+                ch.destroy()
+            for i, (label, cmd) in enumerate(buttons):
+                b = self.button(foot, label, cmd, width=190 if i == 0 else 150)
+                if i == 0:
+                    b.configure(fg_color=C["accent"], hover_color=C["accent_h"], text_color=C["accent_t"],
+                                font=F(14, "bold"), height=44)
+                b.pack(side="left", padx=6)
+
+        def look(i, hit=None):
+            """Shows one picture, with what was found in it."""
+            if not st["shots"]:
+                return
+            st["i"] = i = max(0, min(len(st["shots"]) - 1, i))
+            im = Image.fromarray(custom_unpack(st["shots"][i]))
+            st["arr"], st["k"] = np.asarray(im), im.width / 640
+            hh = int(im.height / st["k"])
+            pic.configure(height=hh)
+            pic.delete("all")
+            st["img"] = ImageTk.PhotoImage(im.resize((640, hh)), master=pic)
+            pic.create_image(0, 0, image=st["img"], anchor="nw")
+            if hit:
+                a, b, x, (y0, y1) = hit
+                q = 1 / st["k"]
+                pic.create_rectangle(a * q, y0 * q - 2, b * q, y1 * q + 2, outline="#39ff6a", width=3)
+                pic.create_line(x * q, y0 * q - 16, x * q, y1 * q + 16, fill="#ff3df0", width=3)
+
+        def start():
+            quiet()
+            st["skin"] = False
+            known = custom_ready(self.cfg.custom_rod)
+            step("start", "Set up your rod", ("Your rod is set up already. Do it again if it doesn't fish well.\n\n" if known else "")
+                 + "Press Start, then hook a fish and reel it in by hand.\n"
+                   "Dexterity watches and finds your bar and the fish by itself.", [("Start", record)])
+
+        def record():
+            quiet()
+            self.stop()
+            self.root.attributes("-topmost", False)          # don't cover the reel
+            st["rec"] = rec = CustomRecorder(find_roblox_client_rect)
+            rec.start()
+            step("watch", "Go reel in one fish by hand", "I'm watching. It goes on by itself once you caught it.",
+                 [("I'm done", done), ("Cancel", start)])
+            tick()
+
+        def tick():
+            rec = st["rec"]
+            if rec is None or not live():
+                return
+            mode = None if st["skin"] else held_rod(list(rec.held), names)
+            if mode in PROFILE_LABEL:
+                quiet()
+                w.deiconify()
+                w.lift()
+                step("have", "I know this rod", f"You're holding a rod Dexterity already has a profile for:\n"
+                     f"{PROFILE_LABEL[mode]}\n\nThere's nothing to set up.",
+                     [("Yes, use it", lambda: use(mode)), ("It has its own bar skin", own_skin)])
+                return
+            if rec.caught:
+                done()
+                return
+            sub.configure(text=rec.error or "I'm watching. It goes on by itself once you caught it.")
+            st["ids"] = [w.after(300, tick)]
+
+        def own_skin():
+            st["skin"] = True
+            record()
+
+        def done():
+            rec = st["rec"]
+            quiet()
+            st["shots"], st["size"], st["bar"], st["fish"] = list(rec.shots), rec.size, [], []
+            w.deiconify()
+            w.lift()
+            if len(st["shots"]) < NEED:
+                step("none", "I didn't see a reel", rec.error or "That was too short. Press Start before you hook the fish.",
+                     [("Try again", record)])
+                return
+            work("Looking at your reel...", lambda frames, W, H, stop: learn(frames, W, H, stop),
+                 keep=bool(self.ui.get("debug")))
+
+        def work(title, fn, keep=False):
+            """Away from the window's own thread."""
+            st["job"] += 1
+            job, shots, size, out = st["job"], list(st["shots"]), st["size"], []
+            step("think", title, "This takes a few seconds.", [])
+
+            def run():
+                if keep:
+                    try:                         # to look at when it didn't work; only the newest one is kept
+                        d = DEBUG_DIR.parent / "setup"
+                        d.mkdir(parents=True, exist_ok=True)
+                        for p in d.glob("reel_*.jpg"):
+                            p.unlink()
+                        for i, s in enumerate(shots):
+                            (d / f"reel_{i:02d}.jpg").write_bytes(s)
+                    except OSError:
+                        pass
+                try:
+                    out.append(fn([custom_unpack(s) for s in shots], *size, lambda: st["job"] != job))
+                except Exception as e:
+                    self.last_custom_error = repr(e)
+                    out.append(None)
+
+            def wait():
+                if st["job"] != job or not live():
+                    return
+                if out:
+                    ask(out[0])
+                else:
+                    st["ids"] = [w.after(100, wait)]
+            threading.Thread(target=run, daemon=True).start()
+            wait()
+
+        def ask(res):
+            st["res"] = res
+            if res is None:
+                mine = bool(st["bar"])
+                click_step("I couldn't follow those colors. See-through bars change color all the time.\n"
+                           "Try another spot of the bar." if mine else "I couldn't find it by myself. Show me:")
+                return
+            if res.mode == CUSTOM_MODE:
+                more = "The green box should be on your bar and the pink line on the fish."
+            else:
+                name = PROFILE_LABEL.get(res.mode, res.mode)
+                name = "Auto / any rod" if res.mode == AUTO else name
+                more = f"Dexterity can read this reel already, with the profile \"{name}\"."
+            step("ask", "Is this right?", more, [("Yes, use it", yes), ("No, I'll show you", lambda: click_step("")),
+                                                 ("Start over", start)], picture=True)
+            film([i for i, h in enumerate(res.hits) if h is not None], 0)
+
+        def film(ix, n):
+            if st["step"] != "ask" or not live():
+                return
+            i = ix[n % len(ix)]
+            look(i, st["res"].hits[i])
+            st["ids"] = [w.after(330, lambda: film(ix, n + 1))]
+
+        def yes():
+            use(st["res"].mode, st["res"].profile)
+
+        def use(mode, profile=None):
+            if mode == CUSTOM_MODE:
+                self.cfg.custom_rod = custom_clean(profile)
+                self.save()
+            label = PROFILE_LABEL[mode]
+            closed()
+            self._from_setup = True
+            try:
+                self.set_rod(label)
+                self.rebuild_rod(label)
+            finally:
+                self._from_setup = False
+            self.log("Your rod is set up. Start when you're ready.")
+
+        def click_step(why):
+            quiet()
+            n, res = len(st["shots"]), st["res"]
+            st["bar"], st["fish"] = [], []
+            sl.configure(to=max(1, n - 1), number_of_steps=max(1, n - 1))
+            sl.set(res.best if res else n // 2)
+            step("click", "Click your bar", (why + "\n" if why else "") + "Move the slider until you see the reel, then click the bar.",
+                 [("Start over", start)], picture=True, slider=True)
+            look(res.best if res else n // 2)
+
+        def click(ev):
+            if st["step"] != "click":
+                return
+            arr, x, y = st["arr"], int(ev.x * st["k"]), int(ev.y * st["k"])
+            if not (0 <= x < arr.shape[1] and 0 <= y < arr.shape[0]):
+                return
+            if not st["bar"]:
+                rows = custom_rows(arr, x, y, st["size"][1])
+                if not on_reel(rows[0]):
+                    sub.configure(text="That's not on the reel. Move the slider until you see the reel, then click the bar.")
+                    return
+                st["bar"], st["rows"] = [custom_pick(arr, x, y)], rows
+                mark(ev, "bar")
+                head.configure(text="Now click the fish")
+                sub.configure(text="Click the thin line that moves over the bar.")
+                return
+            c = custom_pick(arr, x, y)
+            if max(abs(a - b) for a, b in zip(c, st["bar"][0])) < 12:
+                sub.configure(text="That's the bar's color. Click right on the thin line, or move the slider.")
+                return
+            st["fish"] = [c]
+            mark(ev, "fish")
+            bar, fish, rows = list(st["bar"]), list(st["fish"]), st["rows"]
+            work("Checking your colors...", lambda frames, W, H, stop: by_hand(frames, W, H, bar, fish, rows, stop))
+
+        def mark(ev, tag):
+            pic.create_oval(ev.x - 7, ev.y - 7, ev.x + 7, ev.y + 7, outline="#39ff6a" if tag == "bar" else "#ff3df0", width=3)
+        pic.bind("<Button-1>", click)
+        start()
+
+    def rebuild_rod(self, label):
+        """Show a rod that was picked elsewhere in the list on Home."""
+        sel = getattr(self, "rod_sel", None)
+        if sel is not None:
+            try:
+                sel.set(label)
+            except Exception:
+                pass
 
     # ----------------------------------------------------------------- auto scale
     def scale_text(self):
@@ -3094,7 +3377,8 @@ class App:
             msg = {BotState.CASTING: "Casting...",
                    BotState.WAITING: "Waiting for a bite (shaking)...",
                    BotState.REELING: fl.get("reeling", "Reeling!"),
-                   BotState.RECAST_DELAY: fl.get("caught", "Caught one! Recasting..."),
+                   BotState.RECAST_DELAY: fl.get("caught", "Caught one! Recasting...")
+                   if tel.message.startswith("Caught") else tel.message or "Recasting...",
                    BotState.PREVIEW: "Preview - no clicks."}.get(st, name)
             if not tel.roblox_found:
                 msg = "Can't find the Roblox window."
@@ -3105,6 +3389,11 @@ class App:
             self.log(STATE_TEXT.get(st, str(st)) + (f" - {tel.message}" if tel.message and st != BotState.REELING else ""))
         self.last_state = st if running else None
         lost = getattr(tel, "lost", 0)
+        if getattr(self.bot, "new_fit", None) is not None:      # the engine found the reel in another place / size
+            self.bot.new_fit = None
+            self.save()
+            self._scale_say(self.scale_text())
+            self.log("Your reel sits elsewhere on the screen: fitted by itself. " + self.scale_text())
         if tel.catches != self.last_catches:
             if tel.catches > self.last_catches:
                 self.log(f"Catch #{tel.catches}")

@@ -1,4 +1,4 @@
-Dexterity v1.3.3  -  Fisch auto fish, by elderclock
+Dexterity v1.3.1  -  Fisch auto fish, by elderclock
 ===================================================
 
 Auto-fish macro for the Roblox game Fisch. It only looks at the screen and
@@ -15,12 +15,17 @@ Quick start
 Rod profiles
   - Auto / any rod: works with any normal rod, any bar color, any world tint.
   - Pinion's Aria (beta): follows the fish and keeps falling notes inside the bar.
-  - 39 rod presets (Seraphic, Heaven's, No-Life, Poseidon, Zeus, Kraken, Tempest, Trident,
+  - 40 rod presets (Seraphic, Heaven's, No-Life, Poseidon, Zeus, Kraken, Tempest, Trident,
     Aurora, Voyager, Fallen Divinity, Evil Pitchfork, Ancient Idol, Dreambreaker, Apollo's Sunshot, Poseidon's Lance, Lemonade
     Serenade, the Oaths and more): run on the Auto engine and set the rod name for auto-equip, a bite wait that
     fits the rod's lure speed, and the rod's bar size (30% + Control), which is used to throw
     out look-alikes in the scenery. Type in the Rod list to search.
     Not supported yet: Tranquility Rod (4-lane rhythm game).
+  - Custom rod (set up your own): for rods and skins with their own bar. Press Start, reel in one
+    fish by hand, and it finds the bar and the fish by itself. Say yes if it's right. If not, click
+    your bar and the fish in the picture. See-through bars and bars with a color gradient are hard
+    for it.
+  - D.R.E.D.: two fish at once, it keeps both on the bar.
   - Bellona's Waraxe reels both fish at once: left mouse button for the left one, right mouse
     button for the right one. Leave the mouse alone while it does.
   - Stellarwave Melody clicks the zodiac signs in order while it keeps the fish covered.
@@ -31,7 +36,7 @@ Rod profiles
     anyway, tell me on Discord.
   - Oppressor parries the balls by itself: it covers the landing spot and right-clicks (the game's
     default key for it). Its rod can't be got in the game any more.
-    These seven rods were made from videos and pictures, not tried with the real rods.
+    These eight rods were made from videos and pictures, not tried with the real rods.
   - Ruinous Oath and Luminescent Oath: follows the bar while it shrinks (and turns red) on a
     perfect catch.
   - Lemonade Serenade has its own reel (wooden track, lemon bar): pick its preset, Auto can't
@@ -40,7 +45,7 @@ Rod profiles
   - Fishing with the Halibut Harpoon? Pick its own profile: only that one goes for the (!) marks.
   - "(special)" profiles: only for rods with a different minigame. Except for Halibut Harpoon
     they don't use perfect cast, the hotbar item, the rod re-check or the graphics / zoom
-    options, and fish that get away are counted as catches.
+    options.
   - Beams and flashes (Seraphic's Divine Judgement, Voyager, Idol's Judgement) no longer
     end the reel early: it keeps tracking the bar through them.
 
@@ -94,8 +99,13 @@ Auto Appraise (Appraise Anywhere gamepass)
   Without mutations picked it does all of them and doesn't stop for a good one.
   Set how many appraisals at most. F8 starts and stops it, F7 stops everything; F6 is only for fishing. Each appraisal costs C$.
 
+Counting catches
+  A fish counts when the game says "You just caught a ...". Without Windows' own text reader
+  (English) it goes by the progress bar under the reel.
+
 Auto scale (Setup tab)
-  Only if the macro doesn't react to your reel at all. Press the button, hook a fish by hand with a
+  Runs by itself while you fish if two bites in a row show no reel it can read. You can also do it
+  by hand if the macro doesn't react to your reel at all. Press the button, hook a fish by hand with a
   normal rod and move the bar a little. It finds the reel on your screen and fits the macro to it;
   it never clicks. "Back to normal" undoes it. Do it again if you change your screen's shape.
 
@@ -120,7 +130,7 @@ Themes
   editor themes. Tuning > Theme image lets you put your own picture on a theme.
 
 Sharing
-  Share Dexterity_v1.3.3.zip (the exe + this readme). Don't share the files that appear next to
+  Share Dexterity_v1.3.1.zip (the exe + this readme). Don't share the files that appear next to
   the exe after you use it: fischmacro_ui.json holds your webhook URL, fisch_debug has
   screenshots of your game, theme_images has your pictures.
 

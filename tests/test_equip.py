@@ -669,10 +669,11 @@ def app(mode="auto"):
 
 @test
 def set_rod_every_profile():
-    a = app()
+    a = app(); opened = []; a.open_custom = lambda: opened.append(1)
     for lab, mode in FM.ROD_PROFILES.items():
         a.set_rod(lab); eq(a.cfg.detector_mode, mode); eq(a.cfg.equip_rod, FM.DEFAULT_EQUIP[mode], lab)
         assert isinstance(a.bot, FM.FischEngine if mode in FM.FISCH_ENGINE_MODES else FM.FishingBot)
+    eq(opened, [1], "custom rod asks for its colors")
     a.set_rod("Zeus Rod"); a.apply_equip_name("rod:zeus", "my zeus"); a.set_rod("Kraken Rod"); a.set_rod("Zeus Rod")
     eq(a.cfg.equip_rod, "my zeus"); a.apply_equip_name("rod:zeus", ""); eq(a.equip_name_for("rod:zeus"), "")
 

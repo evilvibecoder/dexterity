@@ -17,6 +17,11 @@ from autofisch.controller import ReelController
 from autofisch.detector import DetectionResult, create_detector
 from autofisch.harpoon import HarpoonAim
 
+from autofisch import catchtext
+def _text_shows(self):                             # the fake game catches every fish it ends a reel with
+    self.seen = True
+catchtext.CatchText.run = _text_shows
+
 BOT_MODES = {"astraeus_serenade": "AstraeusSerenadeDetector", "olympian_godbreaker": "OlympianGodbreakerDetector",
              "masterline": "MasterlineDetector", "blade_of_glorp": "BladeOfGlorpDetector",
              "lullaby": "LullabyDetector", "normal_white": "NormalWhiteBarDetector"}
@@ -40,7 +45,7 @@ def test_gui_modes_map_to_a_real_detector():
     prof = re.search(r"ROD_PROFILES = \{(.*?)\n\}", src, re.S).group(1)
     modes = set(re.findall(r':\s*"(\w+)"', prof)) | {"auto"}
     assert modes == set(BOT_MODES) | {"auto", "pinion", "halibut_harpoon"}, modes
-    assert 'FISCH_ENGINE_MODES = {AUTO, "pinion", "halibut_harpoon", "lullaby"}' in src
+    assert 'FISCH_ENGINE_MODES = {AUTO, CUSTOM_MODE, "pinion", "halibut_harpoon", "lullaby"}' in src
     for m, cls in BOT_MODES.items():
         assert type(create_detector(m)).__name__ == cls, m
     assert len({v[0] for v in ROD_PRESETS.values()}) == len(ROD_PRESETS)

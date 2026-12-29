@@ -435,7 +435,7 @@ def settings_reach_engine():
 # ================================================================ 3 start / stop
 @test
 def start_stop():
-    app = mk(); b = stub(app); n0 = len(ERRS)
+    app = mk(ui={"topmost": True, "top_off": True}); b = stub(app); n0 = len(ERRS)
     FakeKeys.q = [fm.VK_F6]; pump(app, .3); check("F6 starts countdown", app.starting and "Starting in" in app.status.cget("text"))
     FakeKeys.q = [fm.VK_F7]; pump(app, 2.6); check("F7 cancels countdown", not b.calls and not app.starting, b.calls)
     FakeKeys.q = [fm.VK_F6]; t = time.time(); pump(app, 4, lambda: b.run); d1 = time.time() - t
@@ -493,7 +493,7 @@ def engine_restart_thread():
 
 @test
 def bot_finishes_itself():
-    app = mk(ui={"topmost": True, "webhook_url": "https://discord.com/api/webhooks/1/SECRET"}); b = stub(app); sent = []
+    app = mk(ui={"topmost": True, "top_off": True, "webhook_url": "https://discord.com/api/webhooks/1/SECRET"}); b = stub(app); sent = []
     app.send_webhook = lambda t, force=False: sent.append(t)
     app.start(); pump(app, 4, lambda: b.run); pump(app, .2)
     b.tel.catches = 5; pump(app, .2); b.tel.message = "Done - 5 catches"; b.run = False; b.tel.state = fm.BotState.STOPPED; pump(app, .4)
@@ -854,6 +854,72 @@ def auto_scale():
         for bad in (5, "x", [1], [1, 2, 3, 4, 5, 6], [1280, 720, 0, 0, "a", 1], {"a": 1}, None):
             c = fm.AppConfig(); c.reel_fit = bad; check(f"bad measurement {bad} dropped", fm.clean_config(c).reel_fit == [], c.reel_fit)
     finally: fm.AutoScale = old
+
+@test
+def on_top_is_off_by_default():
+    app = mk(); check("new player: off", app.ui["topmost"] is False and not TOP["."]); kill(app)
+    app = mk(ui={"topmost": True, "theme": "Nord"}); check("older settings: off once, rest kept", app.ui["topmost"] is False and app.ui["theme"] == "Nord")
+    app.set_topmost(True); app.save(); kill(app); app = mk(new=False); check("turned on again: stays on", app.ui["topmost"] is True and TOP["."]); kill(app)
+
+@test
+def custom_rod_window():
+    import io
+    from PIL import Image
+    sys.path.insert(0, str(Path(__file__).parent)); import test_custom as TC
+    from fakeskin import skin
+    from autofisch.learnrod import Learned
+    W, H = 1280, 720; x, y, w0, h0 = TC.ReelVision.search_region(W, H); rng = np.random.default_rng(4)
+    def film(draw, n=26):
+        out, f, b = [], .5, .5
+        for i in range(n):
+            img = np.full((h0, w0, 3), 90, np.uint8)
+            if i > 3:
+                f = float(np.clip(f + rng.normal(0, .1), .05, .95)); b = float(np.clip(b + (f - b) * .4 + rng.normal(0, .04), .2, .8)); draw(img, f, b, i / 40)
+            q = io.BytesIO(); Image.fromarray(img).save(q, "JPEG", quality=95, subsampling=0); out.append(q.getvalue())
+        return out, (f, b)
+    candy, last = film(lambda im, f, b, p: TC.candy(im, x, y, W, H, f, b, .4, p))
+    angel, _ = film(lambda im, f, b, p: skin(im, x, y, W, H, "angel", f, b, .4, p))
+    now = {"shots": candy, "caught": False, "held": []}
+    class Rec:
+        def __init__(s, f): s.shots, s.size, s.error, s.caught = now["shots"], (W, H), "", now["caught"]; s.held = now["held"]
+        def start(s): pass
+        def stop(s): pass
+    app = mk(); stub(app); n0 = len(ERRS); real, fm.CustomRecorder = fm.CustomRecorder, Rec; B = fm.ctk.CTkButton; LAB = fm.PROFILE_LABEL
+    btn = lambda t: [q for q in walk(app.cust_win) if isinstance(q, B) and t in q.cget("text")]
+    says = lambda t: any(t in q for q in texts(app.cust_win))
+    canvas = lambda: [q for q in walk(app.cust_win) if type(q) is tk.Canvas and q.winfo_manager() and int(q.cget("width")) == 640][0]
+    until = lambda t: (pump(app, 25, lambda: says(t)), says(t))[1]
+    try:
+        app.set_rod(LAB[fm.CUSTOM_MODE]); pump(app, .5); w = app.cust_win
+        check("picking it opens the setup", w is not None and says("Set up your rod")); check("stays above the macro", str(w.tk.call("wm", "transient", w._w)) == ".")
+        btn("Start")[0].invoke(); pump(app, .5); check("says what to do", says("Go reel in one fish")); check("doesn't cover the game", not TOP["."])
+        btn("I'm done")[0].invoke(); check("finds an unknown bar by itself", until("Is this right?") and says("green box"), texts(w))
+        check("nothing saved before the yes", not fm.custom_ready(app.cfg.custom_rod)); btn("Yes")[0].invoke(); pump(app, .5); d = app.cfg.custom_rod
+        check("yes saves it and closes", fm.custom_ready(d) and disk()[0]["custom_rod"] == d and app.cust_win is None and app.cfg.detector_mode == fm.CUSTOM_MODE, d)
+        # a reel it knows: takes that profile. The catch text ends the recording
+        now.update(shots=angel, caught=True); app.open_custom(); check("set up already", says("set up already")); btn("Start")[0].invoke()
+        check("goes on by itself, knows the reel", until("Is this right?") and says("can read this reel already"), texts(app.cust_win)); btn("Yes")[0].invoke(); pump(app, .5)
+        check("known reel: its own profile", app.cfg.detector_mode == "rod:fallen_divinity" and app.cust_win is None, app.cfg.detector_mode)
+        # holding a rod it has a profile for: no reel needed, unless it has a skin
+        now.update(held=["", "Empyrean Halibut -Harpoon"]); app.open_custom(); btn("Start")[0].invoke(); check("sees which rod it is", until("I know this rod") and says("Halibut"), texts(app.cust_win))
+        btn("own bar skin")[0].invoke(); pump(app, .5); check("own skin: records anyway", until("Is this right?"), texts(app.cust_win)); btn("Start over")[0].invoke()
+        btn("Start")[0].invoke(); until("I know this rod"); btn("Yes, use it")[0].invoke(); pump(app, .5); check("known rod: its profile", app.cfg.detector_mode == "halibut_harpoon" and app.cust_win is None, app.cfg.detector_mode); now["held"] = []
+        # showing it by hand
+        now.update(shots=candy, caught=False); app.open_custom(); btn("Start")[0].invoke(); btn("I'm done")[0].invoke(); until("Is this right?"); btn("No, I'll")[0].invoke(); pump(app, .2)
+        w = app.cust_win; w.tk.call("wm", "overrideredirect", w._w, 1); w.tk.call("wm", "geometry", w._w, "700x500-6000-6000"); w.tk.call("wm", "deiconify", w._w); pump(app, .3)      # clicks need a layout
+        sl = [q for q in walk(app.cust_win) if isinstance(q, fm.ctk.CTkSlider)][0]; sl.set(25); sl._command(25)
+        k = w0 / 640; half = .202 * W; px = lambda v: (W / 2 - x - half + v * 2 * half) / k; cy = (.85 * H - y) / k; f, b = last; at = b + (.12 if f < b else -.12)
+        tap = lambda v: (canvas().event_generate("<Button-1>", x=int(px(v)), y=int(cy)), pump(app, .2))
+        canvas().event_generate("<Button-1>", x=300, y=12); pump(app, .2); check("a click beside the reel says so", says("not on the reel") and says("Click your bar"), texts(app.cust_win))
+        tap(at); check("then the fish", says("Now click the fish")); tap(at + .003); check("same colour twice: says so", says("Now click the fish")); tap(f)
+        check("two clicks are enough", until("Is this right?"), texts(app.cust_win)); btn("Start over")[0].invoke()
+        now["shots"] = candy[:3]; btn("Start")[0].invoke(); btn("I'm done")[0].invoke(); check("too short: says so", says("didn't see a reel"))
+        now["shots"] = [candy[0]] * 20; btn("Try again")[0].invoke(); btn("I'm done")[0].invoke(); check("no reel: asks to be shown", until("Click your bar"), texts(app.cust_win))
+        w = app.cust_win; w.tk.call(w.protocol("WM_DELETE_WINDOW")); app.set_theme("Nord"); pump(app, .5); check("no errors", len(ERRS) == n0 and not getattr(app, "last_custom_error", None), ERRS[n0:] or getattr(app, "last_custom_error", None))
+        app.bot = types.SimpleNamespace(**{a: getattr(app.bot, a) for a in ("is_running", "get_telemetry", "stop") if hasattr(app.bot, a)})
+        app.cfg.reel_fit = [1280, 720, .1, .1, .8, .8]; app.bot.new_fit = app.cfg.reel_fit; app._tick_ui()
+        check("fit found while fishing is saved", disk()[0]["reel_fit"][2] == .1 and "fitted by itself" in logtxt(app))
+    finally: fm.CustomRecorder = real; kill(app)
 
 def run(names):
     for t in TESTS:

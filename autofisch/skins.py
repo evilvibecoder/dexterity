@@ -24,6 +24,7 @@ DIVINITY_MODE = "rod:fallen_divinity"
 FAIRY_MODE = "rod:black_fairy"
 APOLLO_MODE = "rod:apollo"
 REQUIEM_MODE = "rod:requiem"
+DRED_MODE = "rod:dred"
 TRACK_HALF = 0.202              # half the track / client width
 CY_MIN, CY_MAX = 0.77, 0.92     # middle of the track / client height
 
@@ -40,6 +41,7 @@ def _runs(mask: np.ndarray, gap: int = 0) -> List[Tuple[int, int]]:
 class _Skin:
     """One look. read() gets the columns of the track (and a bit more) and says where things are."""
     name = ""
+    half = TRACK_HALF       # half the track / client width
     score = 0.0             # how clear the last bar was
     flat = 9.0              # how even the filled part of its progress bar is
 
@@ -504,7 +506,13 @@ class Requiem(Apollo):
         return low > 115 and low > 1.2 * top and (bare.shape[1] <= 20 * s or float(np.median(bare.max(axis=2))) < 0.75 * low)
 
 
-SKINS = {DIVINITY_MODE: (Angel, Devil), FAIRY_MODE: (Fairy,), APOLLO_MODE: (Apollo,), REQUIEM_MODE: (Requiem,)}
+def _dred() -> _Skin:
+    from .dred import Dred
+    return Dred()
+
+
+SKINS = {DIVINITY_MODE: (Angel, Devil), FAIRY_MODE: (Fairy,), APOLLO_MODE: (Apollo,), REQUIEM_MODE: (Requiem,),
+         DRED_MODE: (_dred,)}
 
 
 class SkinVision(ReelVision):
@@ -512,8 +520,11 @@ class SkinVision(ReelVision):
     COAST = 8                       # frames the marker or the bar may be hidden
 
     def __init__(self, mode: str) -> None:
-        self.skins = [c() for c in SKINS[mode]]
+        self.skins = self._kinds(mode)
         super().__init__()
+
+    def _kinds(self, mode: str) -> List[_Skin]:
+        return [c() for c in SKINS[mode]]
 
     def reset(self) -> None:
         super().reset()
@@ -571,8 +582,13 @@ class SkinVision(ReelVision):
                 region_x: int, row_off: int = 0) -> VisionResult:
         if self._lock_rows is not None and not self.own:       # the plain reel is up
             return super().analyze(img, client_w, client_h, region_x, row_off)
+        r = self._own_look(img, client_w, client_h, region_x, row_off)
+        return r if r.present or self._skin is not None or r.reason == "hidden" \
+            else super().analyze(img, client_w, client_h, region_x, row_off)
+
+    def _own_look(self, img: np.ndarray, client_w: int, client_h: int, region_x: int, row_off: int) -> VisionResult:
         s = client_h / 1080.0
-        half = TRACK_HALF * client_w
+        half = (self._skin or self.skins[0]).half * client_w
         cx = client_w / 2.0 - region_x
         x0, x1 = max(0, int(round(cx - half))), min(img.shape[1], int(round(cx + half)) + 1)
         I = img[:, x0:x1].astype(np.int16)
@@ -594,9 +610,8 @@ class SkinVision(ReelVision):
             self._blind += 1
             if self._blind > 3 * self.COAST:
                 self.reset()
-            return VisionResult(reason="bar or fish hidden")
-        r = super().analyze(img, client_w, client_h, region_x, row_off)
-        return r
+            return VisionResult(reason="hidden")
+        return VisionResult(reason="no bar in these colours")
 
     def _look(self, skin: _Skin, I, s: float, ch: int, top: int, row_off: int, x0: int) -> Optional[VisionResult]:
         if self._rows is not None:
