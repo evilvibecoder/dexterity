@@ -71,6 +71,8 @@ class HalibutVision(ReelVision):
                     far = p.cx if far is None else far      # a harpoon coming down, not the fish
                     continue
             r = self._framed(img, p, center)
+            if not r.present and not self.own and r.reason.startswith(("no frame", "only one line", "cut off")):
+                p, r = self._along(img, p, center, r)
             if r.present:
                 self._hidden = 0
                 self._far = None
@@ -80,6 +82,12 @@ class HalibutVision(ReelVision):
                         self._scene[k] = self._scene.get(k, 0) + 1
                 return self._keep(r, p, row_off)
             last = r
+        if not self.own:
+            for p in self._inside_a_frame(img, client_h, center):
+                r = self._framed(img, p, center)
+                if r.present:
+                    self._hidden, self._far = 0, None
+                    return self._keep(r, p, row_off)
         if far is None:
             self._far = None
         elif self._far is not None and abs(self._far[0] - far) <= 0.25 * MARK_H * client_h:
@@ -120,6 +128,67 @@ class HalibutVision(ReelVision):
         elif self._plain < PLAIN_FRAMES:
             self._plain = 0
         return r if r.present or r.pill is not None else last
+
+    def _along(self, img: np.ndarray, p: Pill, center: float, r: VisionResult) -> Tuple[Pill, VisionResult]:
+        """Something dark right above or below the harpoon (gaps between planks) makes it look longer, so
+        its place up and down is a guess: the frame tells where it really is."""
+        n, a, b = p.height, int(p.x0), int(p.x1) + 1
+        dark = (img[:, a:b].max(axis=2) < DARK).mean(axis=1)
+        cs = np.r_[0.0, np.cumsum(dark)]
+        best, pb = r, p
+        for d in range(3, int(0.6 * n), 3):
+            for top in (p.top - d, p.top + d):
+                if top < 0 or top + n > img.shape[0] or (cs[top + n] - cs[top]) / n < 0.9 or not \
+                        PILL_CY_MIN <= (self._region_y + top + 0.5 * n) / self._client_h <= PILL_CY_MAX:
+                    continue
+                q = Pill(p.x0, p.x1, top, top + n - 1, p.color, p.score)
+                s = self._framed(img, q, center)
+                if s.present and (not best.present or s.edge_frac > best.edge_frac):
+                    best, pb = s, q
+            if best.present and d > pb.top - p.top + 6 and d > p.top - pb.top + 6:
+                break
+        return pb, best
+
+    def _inside_a_frame(self, img: np.ndarray, ch: int, center: float) -> List[Pill]:
+        """Dark wood is full of black uprights. The gold frame is not: find that, then the harpoon in it."""
+        n = int(round(MARK_H * ch))
+        half = HALF_W * n
+        x0, x1 = int(round(center - half)), int(round(center + half))
+        if x0 < 0 or x1 >= img.shape[1] or img.shape[0] < n + 2:
+            return []
+        use = np.r_[x0 + int(0.12 * half):x0 + int(0.84 * half):6, x0 + int(1.16 * half):x0 + int(1.88 * half):6]
+        lum = img[:, use].mean(axis=2, dtype=np.float32)
+        h, found = img.shape[0], []
+        for t in range(0, h - n + 1, 2):
+            c = t + 0.5 * (n - 1) + 0.02 * n
+            if not PILL_CY_MIN <= (self._region_y + t + 0.5 * n) / ch <= PILL_CY_MAX or c - 0.4 * n < 0 or c + 0.4 * n + 1 > h:
+                continue
+            q = []
+            for s in (-1, 1):
+                def pick(a, b):
+                    lo, hi = (c + a * n, c + b * n) if s > 0 else (c - b * n, c - a * n)
+                    return lum[int(round(lo)):int(round(hi)) + 1]
+                gold = pick(0.24, 0.345).max(axis=0)
+                line = np.maximum(pick(0.19, 0.265).min(axis=0), pick(0.31, 0.40).min(axis=0))
+                q.append(float(((gold - line > 0.35 * gold) & (gold > 25)).mean()))
+                if q[0] < 0.5:
+                    break
+            if min(q) >= 0.5 and sum(q) >= 1.2:
+                found.append((sum(q), t))
+        out: List[Pill] = []
+        for _q, t in sorted(found, reverse=True)[:3]:
+            dark = (img[t:t + n, x0:x1 + 1].max(axis=2) < DARK)
+            full, side = dark.mean(axis=0), dark[int(0.06 * n):int(0.42 * n)].mean(axis=0)
+            m = max(3, int(0.085 * n))
+            cols = np.flatnonzero(full >= 0.88)
+            if cols.size == 0:
+                continue
+            for g in np.split(cols, np.flatnonzero(np.diff(cols) > 1) + 1):
+                by = [side[c] for c in (g[0] - m, g[-1] + m) if 0 <= c < side.size]
+                if 2 <= g.size <= max(5, int(0.20 * n)) and by and max(by) <= 0.75:
+                    out.append(Pill(x0=x0 + int(g[0]), x1=x0 + int(g[-1]), top=t, bot=t + n - 1,
+                                    color=(20, 15, 24), score=float(full[g].mean())))
+        return out
 
     def _settled(self, cx: float, ch: int) -> bool:
         """A marker far from the last place has to stay there for a while to be the fish."""
@@ -249,6 +318,15 @@ class HalibutVision(ReelVision):
             for c in (g[0] - m, g[-1] + m):
                 if 0 <= c < dark.shape[1]:
                     side = max(side, float(dark[a:b, c].mean()))
+            if side > 0.75 and lock is None:
+                # something dark right above it: take the place along the upright with the brightest sides
+                fit = np.flatnonzero((frac[:, g].mean(axis=1) >= 0.9) & (np.abs(t - top) <= 0.6 * n))
+                cc = [c for c in (g[0] - m, g[-1] + m) if 0 <= c < dark.shape[1]]
+                if fit.size and cc:
+                    ya, yb = t[fit] + int(0.06 * n), t[fit] + int(0.42 * n)
+                    v = ((cs[yb][:, cc] - cs[ya][:, cc]) / float(max(1, int(0.42 * n) - int(0.06 * n)))).max(axis=1)
+                    k = int(v.argmin())
+                    side, top = float(v[k]), int(t[fit[k]])
             if side > 0.75:
                 continue
             cx = x0 + 0.5 * (g[0] + g[-1])

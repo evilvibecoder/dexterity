@@ -118,6 +118,10 @@ class Post(_Skin):
         a = np.clip((m[m.shape[0] // 2 - 1:m.shape[0] // 2 + 2].max(axis=0) - np.median(m, axis=0)) / 60, 0, 1)
         return _smooth(a, k)
 
+    def _solid(self, I, c: float, s: float, x: float) -> Optional[Tuple[int, int]]:
+        """Ends of a bar that can be told by its colour alone."""
+        return None
+
     # ---- the bar: the part of the track that looks different
     def _look(self, I, c: float, s: float) -> np.ndarray:
         """What each column looks like: its colour, and what sticks out above and below the track there."""
@@ -130,6 +134,11 @@ class Post(_Skin):
     def bar(self, I, y0, y1, s, width):
         c = (y0 + y1) / 2
         x, self.post = self._post(I, c, s, self._fish)
+        solid = self._solid(I, c, s, x)
+        if solid is not None and self.post >= 0.42:
+            self.gain, self.contrast = 0.95, 60.0
+            self.score = self.gain + self.post + 1.5 * float(self._track(I, [c], s)[0])
+            return solid
         hide = x if self.post >= 0.42 else self._fish
         F = self._look(I, c, s)
         n = F.shape[0]
@@ -202,8 +211,63 @@ class Tryhard(Post):
         """Its progress bar: how red it is."""
         return part[..., 0] - 0.5 * (part[..., 1] + part[..., 2])
 
+    def rows(self, I, s):
+        """In the dark the track can't be told from the scenery: there the bright red bar is what shows."""
+        best = super().rows(I, s)
+        P = I[:, int(0.02 * I.shape[1]):int(0.98 * I.shape[1]):3]
+        red = ((P[..., 0] > 110) & (P[..., 0] > 2.5 * np.maximum(P[..., 1], P[..., 2]))).mean(axis=1) > 0.06
+        h, e = int(round(20 * s)), np.flatnonzero(np.diff(np.r_[False, red, False].astype(np.int8)))
+        for a, b in zip(e[::2], e[1::2]):
+            c = int(round((a + b - 1) / 2))
+            if 30 * s <= b - a <= 48 * s and h <= c < I.shape[0] - h and all(abs((o[0] + o[1]) / 2 - c) > 2 for o in best):
+                best.append((c - h, c + h))
+        return best
+
+    def _solid(self, I, c, s, x):
+        """With the fish in it the bar is one bright red block, whatever is behind the reel."""
+        P, n = self._rows(I, c, s, -14, 14), I.shape[1]
+        col = ((P[..., 0] > 130) & (P[..., 0] > 3.0 * np.maximum(P[..., 1], P[..., 2]))).mean(axis=0) > 0.8
+        r = int(round(11 * s))
+        a, b = max(0, int(x) - r), min(n, int(x) + r + 1)
+        if not (col[max(0, a - 3):a].any() or col[b:b + 3].any()):
+            return None
+        col[a:b] = True
+        arrow = int(round(16 * s))                                       # an arrow may cut it
+        e = np.flatnonzero(np.diff(np.r_[False, col, False].astype(np.int8)))
+        runs = [[int(p), int(q)] for p, q in zip(e[::2], e[1::2])]
+        k = next((k for k, (p, q) in enumerate(runs) if p <= x < q), None)
+        if k is None:
+            return None
+        lo, hi = runs[k]
+        for p, q in runs[k + 1:]:
+            if p - hi > arrow:
+                break
+            hi = q
+        for p, q in reversed(runs[:k]):
+            if lo - q > arrow:
+                break
+            lo = p
+        if lo == a or hi == b:                                           # it ends behind the post: not sure where
+            return None
+        return (lo, hi - 1) if 60 * s <= hi - lo <= 0.9 * n else None
+
+    def _red(self, I, c: float, s: float, bar) -> bool:
+        """An even, bright red block of the bar's height with the post in it: no scenery looks like that."""
+        a, z = bar[0] + int(4 * s), bar[1] - int(4 * s)
+        x = self._fish if self._fish is not None else self._post(I, c, s, None)[0]
+        if z - a < 30 * s or self.post < 0.7 or self.gain < 0.75 or not a < x < z:
+            return False
+        P = self._rows(I, c, s, -14, 14)[:, a:z]
+        ok = (P[..., 0] > 110) & (P[..., 0] > 2.5 * np.maximum(P[..., 1], P[..., 2]))
+        ok[:, max(0, int(x - a - 9 * s)):int(x - a + 9 * s)] = True
+        off = np.concatenate([self._rows(I, c, s, -29, -25), self._rows(I, c, s, 25, 29)])[:, a:z]
+        out = (off[..., 0] > 110) & (off[..., 0] > 2.5 * np.maximum(off[..., 1], off[..., 2]))
+        return ok.mean() > 0.9 and out.mean() < 0.15
+
     def sure(self, I, y0, y1, s, bar):
         c = (y0 + y1) / 2
+        if self._red(I, c, s, bar):
+            return True
         edges = float(self._track(I, [c], s)[0])
         if self.post < 0.65 or self.gain < 0.25 or edges < 0.35:
             return False

@@ -491,8 +491,16 @@ class ReelVision:
         # pitch black all around: only the bar's own edges show, and it is taller than the track
         rows = [y for y in (pill.top - 3, pill.top - 2, pill.bot + 2, pill.bot + 3) if 0 <= y < h]
         black = bool(rows) and float(np.median(img[rows, sc0:sc1].mean(axis=2))) < BLACK
-        if black and ty1 + 1 - ty0 > (TRACK_H_PER_PILL + 0.04) * ph:
+        # (half of it dark is enough: one of the two edges is then the bar's)
+        if ty1 + 1 - ty0 > TRACK_H_PER_PILL * ph + (0.04 * ph if black else max(4.0, 0.06 * ph)):
             ty0, ty1 = int(round(cy - half_t)), int(round(cy + half_t))
+        elif cached is None:                                  # one edge where it should be, the other the bar's
+            e0, e1 = int(round(cy - half_t)), int(round(cy + half_t))
+            far, near = max(3.0, 0.05 * ph), max(1.0, 0.03 * ph)
+            if e0 - ty0 >= far and abs(ty1 - e1) <= near:
+                ty0 = e0
+            elif ty1 - e1 >= far and abs(ty0 - e0) <= near:
+                ty1 = e1
         res.edge_strength = min(f0, f1)
         if min(f0, f1) < 0.10 or ty1 - ty0 < 4:
             res.reason = "no track around marker"
@@ -656,6 +664,13 @@ class ReelVision:
                 return res
             t_e = max(3.0, 0.35 * ts)
             frac = float(((top_d[cols] > t_e) & (bot_d[cols] > t_e)).mean())
+            if frac < 0.5 and clear:
+                # black gaps behind the reel can't show its edges: only the rest of the ground counts
+                lit = cols & (I[out_rows].mean(axis=(0, 2)) >= BLACK)
+                if lit.sum() >= max(12, 0.1 * (tx1 - tx0)):
+                    shade = I[out_rows][:, lit].mean(axis=(0, 2)) - I[r0:r1][:, lit].mean(axis=(0, 2))
+                    t_l = np.maximum(3.0, 0.35 * shade)
+                    frac = float(((top_d[lit] > t_l) & (bot_d[lit] > t_l) & (shade >= 3)).mean())
             res.edge_frac = frac
             if frac < 0.5 and not (clear and lout < BLACK):
                 res.reason = f"track edges weak ({frac:.2f})"
@@ -685,6 +700,12 @@ class ReelVision:
         if ucols.sum() >= 8:
             up = prof[ucols]
             res.track_mad = float(np.median(np.abs(up - np.median(up, axis=0)).max(axis=1)))
+            if res.track_mad > max(4.0, 0.10 * contrast) and 0.2 < res.dark_ratio <= 0.5 and res.edge_frac >= 0.6:
+                # it is see-through: half over sand and half over dark wood it has two tones, as the ground has
+                ys = [y for y in (ty0 - o_off - 1, ty0 - o_off, ty1 + o_off, ty1 + o_off + 1) if 0 <= y < h]
+                ground = I[ys][:, tx0:tx1 + 1].mean(axis=0)[ucols]
+                rest = up - res.dark_ratio * ground
+                res.track_mad = float(np.median(np.abs(rest - np.median(rest, axis=0)).max(axis=1)))
             if res.track_mad > max(4.0, 0.10 * contrast):
                 res.reason = "track not even"
                 return res

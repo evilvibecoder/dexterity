@@ -243,7 +243,13 @@ class Fairy(_Skin):
                 if y + d < len(n) and min(n[y], n[y + d]) >= 90 * s and dark[y:y + d].mean() > 0.6:
                     out.append((min(n[y], n[y + d]), y, y + d))
         out.sort(reverse=True)
-        return [(a, b) for _, a, b in out[:12]]
+        best = []                                           # a plank's edge gives a dozen that are nearly the same
+        for _, a, b in out:
+            if all(abs(a - p) + abs(b - q) > 2 for p, q in best):
+                best.append((a, b))
+                if len(best) == 12:
+                    break
+        return best
 
     def bar(self, I, y0, y1, s, width):
         blade = self.fish(I, y0, y1, s, (0, 0), None) if width is None else None

@@ -479,6 +479,12 @@ class NormalWhiteBarDetector(BarDetector):
 
         if bar_band is not None:
             y1, y2 = bar_band
+            # Blown-out sand behind the reel is as white as the bar: then the rows of the track count
+            slack = max(3, int(0.15 * (track_y2 - track_y1 + 1)))
+            if (y2 - y1) > (track_y2 - track_y1) + 2 * slack:
+                c1, c2 = max(y1, track_y1), min(y2, track_y2)
+                if c2 - c1 + 1 >= min_band_h:
+                    y1, y2 = c1, c2
             band_h = max(1, y2 - y1 + 1)
             band_white = white_mask[y1 : y2 + 1, :]
             # Solid white bar has >=65% vertical white fill (cleanly ignores mid <- ->
