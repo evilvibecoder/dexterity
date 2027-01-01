@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from collections import deque
 from typing import Callable, Optional, Tuple
 
 import numpy as np
@@ -27,35 +28,69 @@ def says_caught(lines) -> bool:
 
 
 class CatchText(threading.Thread):
-    """Looks for the text for a few seconds."""
+    """Takes pictures of that place for a few seconds and reads them in order, so a slow reader misses nothing.
+    go=False: only pictures for now, reading starts with go()."""
 
-    def __init__(self, rect: Rect, secs: float = 4.0, reader: Optional[Callable] = None) -> None:
+    def __init__(self, rect: Rect, secs: float = 4.0, reader: Optional[Callable] = None, go: bool = True) -> None:
         super().__init__(daemon=True)
         self.rect, self.secs, self.reader = rect, secs, reader or read
         self.seen, self.looks, self.failed = False, 0, False
-        self._halt = threading.Event()
+        self._halt, self._go = threading.Event(), threading.Event()
+        self._shots, self._filmed = deque(), False
+        if go:
+            self._go.set()
+
+    def go(self) -> None:
+        self._go.set()
 
     def stop(self) -> None:
         self._halt.set()
+        self._go.set()
 
-    def run(self) -> None:
+    def _film(self) -> None:
         from .engine import mss
         x, y, w, h = self.rect
         a, b, c, d = AREA
         box = {"left": int(x + a * w), "top": int(y + b * h), "width": int((c - a) * w), "height": int((d - b) * h)}
-        t0 = time.perf_counter()
+        end = None
         try:
             with mss.mss() as sct:
-                while not self._halt.is_set() and time.perf_counter() - t0 < self.secs:
+                while not self._halt.is_set() and not self.seen:
+                    if not self._go.is_set():
+                        while len(self._shots) > 15:          # not over yet: the last 3 s will do
+                            self._shots.popleft()
+                    elif end is None:
+                        end = time.perf_counter() + self.secs
+                    elif time.perf_counter() >= end:
+                        break
                     shot = sct.grab(box)
-                    img = np.frombuffer(shot.bgra, np.uint8).reshape(shot.height, shot.width, 4)
-                    if says_caught(self.reader(img, 2 if h < 900 else 1)):
-                        self.seen = True
-                        return
-                    self.looks += 1
+                    self._shots.append(np.frombuffer(shot.bgra, np.uint8).reshape(shot.height, shot.width, 4))
                     self._halt.wait(0.2)
+        except Exception:
+            self.failed = True
+        finally:
+            self._filmed = True
+
+    def run(self) -> None:
+        threading.Thread(target=self._film, daemon=True).start()
+        self._go.wait()
+        try:
+            while not self._halt.is_set():
+                if not self._shots:
+                    if self._filmed:
+                        return
+                    self._halt.wait(0.03)
+                    continue
+                img = self._shots.popleft()
+                if says_caught(self.reader(img, 2 if self.rect[3] < 1000 else 1)):
+                    self.seen = True
+                    return
+                self.looks += 1
         except Exception:                        # no text recognition on this PC
             self.failed = True
+        finally:
+            self._halt.set()
+            self._shots.clear()
 
 
 class CatchJudge:
@@ -65,6 +100,7 @@ class CatchJudge:
         self.reader = reader
         self.trust = False                       # the text was read before: no text = no fish
         self._watch: Optional[CatchText] = None
+        self._early: Optional[CatchText] = None  # the bar is gone, maybe the reel is over
         self._first: Optional[bool] = None       # what the progress bar said
         self._said: Optional[bool] = None        # what has been counted so far
 
@@ -78,12 +114,23 @@ class CatchJudge:
         n = lambda v, k: int(v is k)
         return n(new, True) - n(old, True), n(new, False) - n(old, False)
 
+    def peek(self, rect: Rect, gone: bool) -> None:
+        """While reeling: is the bar out of sight? The text may come now, and it doesn't stay long."""
+        if not gone:
+            if self._early is not None:
+                self._early.stop()
+                self._early = None
+        elif self._early is None:
+            self._early = CatchText(rect, reader=self.reader, go=False)
+            self._early.start()
+
     def open(self, rect: Rect, first: Optional[bool]) -> Tuple[int, int]:
         """first: True / False as the progress bar had it, None = it couldn't be read."""
         a = self.close()
         self._first, self._said = first, None if self.trust else first
-        self._watch = CatchText(rect, reader=self.reader)
-        self._watch.start()
+        self.peek(rect, True)
+        self._watch, self._early = self._early, None
+        self._watch.go()
         b = self._change(None, self._said)
         return a[0] + b[0], a[1] + b[1]
 

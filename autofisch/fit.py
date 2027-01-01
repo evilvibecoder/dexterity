@@ -12,8 +12,9 @@ import time
 from typing import Callable, List, Optional, Tuple
 
 import numpy as np
+from PIL import Image
 
-from .vision import SEARCH_Y0, SEARCH_Y1, TRACK_W, ReelVision
+from .vision import SMALL_H, SMALL_W, SEARCH_Y0, SEARCH_Y1, TRACK_W, ReelVision
 
 MARK_H, REEL_Y = 0.0585, 0.8567
 Rect = Tuple[int, int, int, int]
@@ -52,6 +53,7 @@ class Fitter:
         self._todo: List[Tuple[float, float, float, float, float]] = []
         self._again = 0
         self._key = None
+        self._soft = 0                              # doubled picture: its edges are this many px wider
         self._drop()
 
     def _drop(self) -> None:
@@ -64,7 +66,7 @@ class Fitter:
         """Columns that show the track's upper and lower edge, over the whole width of the window.
         The bar and the marker hide it, but they are always on the track."""
         y0, y1, ph = self._at[2] + r.track_rows[0], self._at[2] + r.track_rows[1], r.pill.bot - r.pill.top + 1
-        o, i = max(2, int(round(0.035 * ph))), max(1, int(round(0.025 * ph)))
+        o, i = max(2, int(round(0.035 * ph))) + self._soft, max(1, int(round(0.025 * ph))) + self._soft
         if y0 - o < 0 or y1 + o >= img.shape[0]:
             return
         a, b, c, d = (img[y].astype(np.int16) for y in (y0 - o, y0 + i, y1 - i, y1 + o))
@@ -120,6 +122,16 @@ class Fitter:
     def feed(self, img: np.ndarray, budget: float = 0.25) -> bool:
         """One picture of the whole window. True when done."""
         H, W = img.shape[:2]
+        if W < SMALL_W or H < SMALL_H:              # small window: a smaller reel in it would be too blurred
+            size, self._soft = [W, H], 2
+            W, H = 2 * W, 2 * H
+            img = np.asarray(Image.fromarray(img).resize((W, H), Image.BILINEAR))
+            if self._feed(img, W, H, budget):
+                self.result[:2] = size
+            return self.result is not None
+        return self._feed(img, W, H, budget)
+
+    def _feed(self, img: np.ndarray, W: int, H: int, budget: float) -> bool:
         if self._at is not None:
             self._follow(img, W, H)
             return self.result is not None
@@ -134,7 +146,7 @@ class Fitter:
                 continue
             usual = TRACK_W * W / (MARK_H * H)      # track width / marker height
             v = ReelVision(ratios=tuple(usual * k * q for q in ((1.0,) if k != 1.0 else self.WIDE)))
-            r = v.analyze(img[y:y + h, x:x + w], vw, vh, rx)
+            r = v._plain_look(img[y:y + h, x:x + w], vw, vh, rx, 0)
             if r.present and r.edge_strength > 0.2:
                 self._at = (v, x, y, w, h, vw, vh, rx)
                 self._note(r)
@@ -150,7 +162,7 @@ class Fitter:
 
     def _follow(self, img, W: int, H: int) -> None:
         v, x, y, w, h, vw, vh, rx = self._at
-        r = v.analyze(img[y:y + h, x:x + w], vw, vh, rx)
+        r = v._plain_look(img[y:y + h, x:x + w], vw, vh, rx, 0)
         if not r.present:
             self._miss += 1
             if self._miss > 6:
@@ -160,18 +172,18 @@ class Fitter:
             return
         self._note(r)
         self._look_at_edge(img, r)
-        a = np.array(self._seen[-60:])
+        a = np.array(self._seen[-40:])                # not all: it slides in at first
         mid = np.median(a[:, :4], axis=0)
         same = (np.abs(a[:, :4] - mid) <= (4, 4, 0.02 * mid[2] + 2, 3)).all(axis=1)
-        if same.sum() >= self.NEED and same.mean() > 0.8 and max(np.ptp(a[same, 4]), np.ptp(a[same, 5])) > 0.1:
+        need = 10 if self._again else self.NEED         # the second look: it was seen moving already
+        if same.sum() >= need and same.mean() > 0.8 and (
+                self._again or max(np.ptp(a[same, 4]), np.ptp(a[same, 5])) > 0.1):
             cx, cy, tw, ph = np.mean(a[same, :4], axis=0)
             ends = self._ends(cx, ph)
             if ends is not None and 0.5 * tw <= ends[1] - ends[0] + 1 <= 1.9 * tw:
                 was, mid, tw = tw, 0.5 * (ends[0] + ends[1] + 1), ends[1] - ends[0] + 1
                 if self._again < 4 and (abs(tw / was - 1) > 0.025 or abs(mid - x - vw / 2 + rx) > 0.006 * W):
                     # it looked for a track of another width: once more, now with the right one
-                    if len(self._seen) < 40:
-                        return                      # still sliding in, maybe
                     self._again += 1
                     self._drop()
                     s = ph / (MARK_H * H)
@@ -201,6 +213,12 @@ class AutoScale(threading.Thread):
         super().__init__(daemon=True)
         self.find_rect, self.done, self.say, self.secs = find_rect, done, say, secs
         self._halt = threading.Event()
+        self.fitter: Optional[Fitter] = None
+
+    @property
+    def close(self) -> bool:
+        """Something that looks like a reel was seen several times in a row."""
+        return self.fitter is not None and len(self.fitter._seen) >= 5
 
     def stop(self) -> None:
         self._halt.set()
@@ -214,6 +232,7 @@ class AutoScale(threading.Thread):
     def _watch(self) -> None:
         from .engine import FischEngine, mss
         t0, size, f = time.perf_counter(), None, Fitter()
+        self.fitter = f
         with mss.mss() as sct:
             while not self._halt.is_set():
                 left = self.secs - (time.perf_counter() - t0)
@@ -227,6 +246,7 @@ class AutoScale(threading.Thread):
                     continue
                 if rect[2:] != size:
                     size, f = rect[2:], Fitter()
+                    self.fitter = f
                 self.say(f"Found something, checking..." if f._at else f"Looking for your reel ({left:.0f} s)")
                 if f.feed(FischEngine._grab(sct, *rect)):
                     self.done(f.result, "Your screen already fits, nothing to change." if f.usual else

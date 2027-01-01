@@ -1,5 +1,5 @@
 """
-Dexterity v1.3.1  -  Fisch auto fish, by elderclock
+Dexterity v1.3.2  -  Fisch auto fish, by elderclock
 
 Macro for the Roblox game Fisch. It only reads the screen and sends normal
 mouse / keyboard input; it never touches the game's memory.
@@ -32,6 +32,10 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
+if sys.argv[1:2] == ["--finish-update"]:         # second half of an update, before any window
+    from autofisch.updater import finish
+    sys.exit(finish(sys.argv[2:]))
+
 IS_WIN = os.name == "nt"
 if IS_WIN:
     from autofisch.win32_utils import enable_dpi_awareness
@@ -53,6 +57,7 @@ from autofisch.angler import AutoAngler
 from autofisch.appraise import AutoAppraiser, to_rel
 from autofisch.mutations import ATTRIBUTES, EVENT_MUTATIONS, MUTATIONS
 from autofisch.state_machine import BotState, FishingBot
+from autofisch.updater import Updater
 from autofisch.win32_utils import (
     HotkeyPoller,
     VK_RETURN,
@@ -66,7 +71,7 @@ from autofisch.win32_utils import (
 )
 
 APP_NAME = "Dexterity"
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 AUTHOR = "elderclock"
 BETA_TESTERS = ("noe_mei", "w1se")       # shown on the Credits page
 
@@ -86,7 +91,7 @@ KEY_NAMES = {**{0x6F + n: f"F{n}" for n in (1, 2, 3, 4, 5, 6, 7, 8, 12)},
 # what each key does: (setting, label, note, usual key; 0 = none)
 KEYBINDS = (("run", "Start / stop fishing", None, VK_F6),
             ("stop", "Stop everything", "always stops fishing, Auto Appraise and Auto Angler", VK_F7),
-            ("appraise", "Start / stop Auto Appraise", "set it up once in its window first", VK_F8),
+            ("appraise", "Start / stop Auto Appraise", "set it up once on its page first", VK_F8),
             ("angler", "Start / stop Auto Angler", "not set = only with its button", 0))
 
 # ---- choices ---------------------------------------------------------------------------------
@@ -110,7 +115,7 @@ for _lab, (_mode, _eq, _lure, _ctl, _note) in ROD_PRESETS.items():
 ROD_PROFILES["Legacy white-bar detector"] = _legacy
 PROFILE_LABEL = {v: k for k, v in ROD_PROFILES.items()}
 # what auto-equip types into the Equipment Bag search for each preset (editable on Home)
-DEFAULT_EQUIP = {AUTO: "no-life", CUSTOM_MODE: "", "pinion": "pinion", "astraeus_serenade": "astraeus",
+DEFAULT_EQUIP = {AUTO: "", CUSTOM_MODE: "", "pinion": "pinion", "astraeus_serenade": "astraeus",
                  "halibut_harpoon": "halibut", "olympian_godbreaker": "olympian",
                  "masterline": "masterline", "blade_of_glorp": "glorp", "lullaby": "lullaby",
                  "normal_white": ""}
@@ -179,14 +184,24 @@ RPG = dict(logo="DEXTERITY", tag="POCKET ANGLER  \u00b7  LV 99", font="Consolas"
 MAC = dict(traffic=True, radius=12, font="SF Pro Display", art="mac_icon.png")
 NIGHT = dict(logo="DEXTERITY", tag="NIGHT SHIFT // CAM SYSTEM", font="Bahnschrift Condensed", radius=3,
              start="CLOCK IN", stop="CLOCK OUT", feed=True, skin="night", feed_bg="night_bg.png", caught="CATCH LOGGED. RECASTING.",
-             reeling="MOTION ON CAM 01 - REELING", crt=True, art="cctv.png", page_title="Office",
+             reeling="MOTION ON CAM 01 - REELING", crt=True, art="cctv.png", app_icon="night_fish.png", page_title="Office",
              hello="Shift starts at 12 AM. Survive until 6.")
 
+STILL = dict(side="#131516", tag="")
+
+BLOCKS = dict(tag="Fishing with Gloam", radius=0, art="block_face.png", app_icon="block_fish.png", skin="blocks", feed=True, feed_bg="block_bg.png",
+              caught="Got one! Casting again...", reeling="Big one on the line!")
+
+VAPOR = dict(tag="Endless summer", radius=10, art="vapor_logo.png", skin="vapor", feed=True, caught="Got one. Casting again...")
+
 THEMES = {
+    "Still Water":      _t("dark", "#17191b", "#1e2123", "#2a2e31", "#f2cf63", "#9ed08c", "#f08a7c", "#f2cf63", "#f1f2f2", "#b1b7bb", **STILL),
     "Fisch Cyan":       _t("dark", "#0a0d14", "#121826", "#1a2234", "#22d3ee", "#22c55e", "#ef4444", "#f59e0b", "#e6ebf5", "#7b88a1"),
     "Night Shift (Security Cam)": _t("dark", "#030403", "#0b0e0b", "#151b16", "#a8f0b0", "#6dff8a", "#ff2b2b", "#f0d060", "#e4ece2", "#6b786c", **NIGHT),
     "Furry":            _t("light", "#fdf0f7", "#ffffff", "#f8e4f1", "#d6409f", "#1f9d6e", "#e0435f", "#b7791f", "#3b2140", "#8a6b8f", **FURRY),
     "Retro Handheld (Pixel RPG)": _t("dark", "#0b1a0b", "#13281a", "#1f3d24", "#9bbc0f", "#8bac0f", "#e0553a", "#f0d060", "#e2f6c8", "#85a37a", **RPG),
+    "Lantern Lake":     _t("dark", "#1a1528", "#241c36", "#352a4c", "#f0b429", "#7fd08a", "#ff7a6b", "#ffc861", "#f6ecdf", "#b3a5bd", **BLOCKS),
+    "Vaporwave":        _t("dark", "#150a29", "#1e1038", "#331d5a", "#ff7ad4", "#62efc4", "#ff7a8c", "#ffd37a", "#fbeeff", "#bfa8dc", **VAPOR),
     "Dracula":          _t("dark", "#21222c", "#282a36", "#343746", "#bd93f9", "#50fa7b", "#ff5555", "#ffb86c", "#f8f8f2", "#7b88b8"),
     "One Dark Pro":     _t("dark", "#1b1f27", "#21252b", "#2c313a", "#61afef", "#98c379", "#e06c75", "#e5c07b", "#abb2bf", "#7f8794"),
     "Tokyo Night":      _t("dark", "#13141c", "#1a1b26", "#24283b", "#7aa2f7", "#9ece6a", "#f7768e", "#e0af68", "#c0caf5", "#6b7399"),
@@ -195,7 +210,8 @@ THEMES = {
     "Gruvbox Dark":     _t("dark", "#1b1d1e", "#282828", "#3c3836", "#fabd2f", "#b8bb26", "#fb4934", "#fe8019", "#ebdbb2", "#a29585"),
     "Synthwave '84":    _t("dark", "#1a1626", "#262335", "#34294f", "#ff7edb", "#72f1b8", "#fe4450", "#fede5d", "#ffffff", "#9b94c9"),
 }
-DEFAULT_THEME = "Fisch Cyan"
+DEFAULT_THEME = "Still Water"
+PAGES = ("Home", "Auto Appraise", "Angler", "Totems", "Setup", "Keybinds", "Tuning", "Log", "Credits")
 C = {}          # current palette
 
 
@@ -218,14 +234,35 @@ def apply_theme(name):
     C["sel"] = blend(t["card2"], t["accent"], 0.28 if dark else 0.16)
     C["track"] = blend(t["card2"], "#000000", 0.25) if dark else blend(t["card2"], "#000000", 0.08)
     C["radius"] = C["flavor"].get("radius", 14)
+    for _ in range(12):                              # small texts stay readable on every surface
+        if min(contrast(C["muted"], t[k]) for k in ("bg", "card", "card2")) >= 4.5:
+            break
+        C["muted"] = blend(C["muted"], t["text"], 0.15)
     C["font"] = C["flavor"].get("font", "Segoe UI")
+    # the look: a side bar, "air" above the water line and "water" below it
+    C["air"], C["water"] = t["card"], t["bg"]
+    C["side"] = C["flavor"].get("side") or (blend(t["bg"], "#000000", 0.18) if dark else blend(t["bg"], t["text"], 0.05))
+    C["line"] = blend(t["card"], t["text"], 0.10 if dark else 0.14)
 
 
 apply_theme(DEFAULT_THEME)
 
 
+WIN11 = IS_WIN and sys.getwindowsversion().build >= 22000      # has Segoe UI Variable
+
+
 def F(size, weight="normal"):
+    size += 2 if size < 14 else 0                    # nothing smaller than 12
+    if WIN11 and C["font"] == "Segoe UI":
+        return ctk.CTkFont("Segoe UI Variable Text Semibold" if weight == "bold" else "Segoe UI Variable Text", size)
     return ctk.CTkFont(C["font"], size, weight)
+
+
+def FD(size, light=False):
+    """Letters for titles and big numbers."""
+    if WIN11 and C["font"] == "Segoe UI":
+        return ctk.CTkFont("Segoe UI Variable Display " + ("Semil" if light else "Semib"), size)
+    return ctk.CTkFont(C["font"], size, "normal" if light else "bold")
 
 
 _ART_CACHE = {}
@@ -277,7 +314,7 @@ def theme_art(size, which=None):
                 _ART_CACHE[key] = None
         if _ART_CACHE[key] is not None:
             return _ART_CACHE[key]
-    key = (name, size, C["accent"])
+    key = (name, size, C["text"])
     if key in _ART_CACHE:
         return _ART_CACHE[key]
     img = None
@@ -289,7 +326,7 @@ def theme_art(size, which=None):
                 img = Image.open(f).convert("RGBA")
                 break
         if img is not None and name == "fish_mask.png":
-            r, g, b = _rgb(C["accent"])
+            r, g, b = _rgb(C["text"])
             solid = Image.new("RGBA", img.size, (r, g, b, 255))
             solid.putalpha(img.getchannel("A"))
             img = solid
@@ -364,7 +401,7 @@ def clean_ui(d):
     """Drop interface settings of the wrong type (they would stop the app from opening)."""
     kinds = {"theme": str, "speed": str, "style": str, "topmost": bool, "debug": bool, "webhook_url": str,
              "webhook_every": int, "webhook_shot": bool, "webhook_crash": bool, "geometry": str,
-             "equip_names": dict, "preset_equip": bool, "custom_art": dict, "custom_bg": dict, "appraise": dict, "keys": dict}
+             "equip_names": dict, "preset_equip": bool, "custom_art": dict, "custom_bg": dict, "appraise": dict, "keys": dict, "sounds": bool, "sound_vol": int}
     for k, t in kinds.items():
         if k in d and type(d[k]) is not t:
             del d[k]
@@ -390,6 +427,7 @@ def clean_ui(d):
                         ("style", CONTROL_STYLES, "Balanced")):
         if d.get(k) not in ok:
             d[k] = dflt
+    d["sound_vol"] = min(100, max(5, d.get("sound_vol", 25)))
     d.setdefault("topmost", False)
     d.setdefault("debug", True)
     return d
@@ -438,7 +476,32 @@ def rrect_points(x0, y0, x1, y1, r):
             x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
 
 
-def nav_icon(name, color, size=18):
+ICONS = {"Home": 0xE80F, "Auto Appraise": 0xE8EC, "Angler": 0xE716, "Totems": 0xE708, "Setup": 0xE90F,
+         "Keybinds": 0xE765, "Tuning": 0xE9E9, "Log": 0xE8A4, "Credits": 0xE734, "eye": 0xE7B3, "down": 0xE896,
+         "sun": 0xE706, "timer": 0xE916, "scale": 0xE740}
+ICON_FILES = ("SegoeIcons.ttf", "segmdl2.ttf")       # Windows 11, Windows 10
+
+
+def nav_icon(name, color, size=20):
+    """An icon from Windows' own icon letters; drawn by hand where they are missing."""
+    key = ("glyph", name, color, size)
+    if key in _ART_CACHE:
+        return _ART_CACHE[key]
+    from PIL import Image, ImageDraw, ImageFont
+    for f in ICON_FILES if IS_WIN else ():
+        try:
+            n = size * 4
+            im = Image.new("RGBA", (n, n), _rgb(color) + (0,))
+            ImageDraw.Draw(im).text((n / 2, n / 2), chr(ICONS[name]), anchor="mm", fill=_rgb(color) + (255,),
+                                    font=ImageFont.truetype(os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts", f), n))
+            _ART_CACHE[key] = ctk.CTkImage(light_image=im, dark_image=im, size=(size, size))
+            return _ART_CACHE[key]
+        except Exception:
+            continue
+    return drawn_icon(name, color, size)
+
+
+def drawn_icon(name, color, size=18):
     """Sidebar icon drawn in one colour; all the same size, so the page names line up."""
     key = ("nav", name, color, size)
     if key in _ART_CACHE:
@@ -502,21 +565,22 @@ class Select(ctk.CTkFrame):
     _open = None
     ROW = 32
 
-    def __init__(self, master, values, value, command, width=260, height=34):
+    def __init__(self, master, values, value, command, width=260, height=34, color=None):
         super().__init__(master, fg_color="transparent", width=width, height=height)
         self.values, self.value, self.command = list(values), value, command
+        self.color = color or C["card2"]
         self.btn = ctk.CTkButton(self, text=self._label(value), anchor="w", width=width, height=height,
-                                 corner_radius=max(6, C["radius"] - 4) if C["radius"] else 0, fg_color=C["card2"],
-                                 hover_color=C["card2_h"], text_color=C["text"], border_width=1,
-                                 border_color=C["border"], font=F(11 if C["font"] == "Consolas" else 12),
+                                 corner_radius=8 if C["radius"] else 0, fg_color=self.color,
+                                 hover_color=C["card2_h"], text_color=C["text"], border_width=0,
+                                 font=F(11 if C["font"] == "Consolas" else 12),
                                  command=self.toggle)
         self.btn.pack(fill="x")
         self.arrow = ctk.CTkLabel(self.btn, text="\u25BE", width=14, height=16, font=F(16),
-                                  text_color=C["text"], fg_color=C["card2"])
+                                  text_color=C["text"], fg_color=self.color)
         self.arrow.place(relx=1.0, x=-12, rely=0.5, anchor="e")
         self.arrow.bind("<Button-1>", lambda e: self.toggle())
         self.btn.bind("<Enter>", lambda e: self.arrow.configure(fg_color=C["card2_h"]), add="+")
-        self.btn.bind("<Leave>", lambda e: self.arrow.configure(fg_color=C["card2"]), add="+")
+        self.btn.bind("<Leave>", lambda e: self.arrow.configure(fg_color=self.color), add="+")
         self.popup = None
         self.shown = []
 
@@ -588,6 +652,7 @@ class Select(ctk.CTkFrame):
         Select._open = self
         self._bind = root.bind("<ButtonPress-1>", self._outside, add="+")
         self._bindw = root.bind("<MouseWheel>", self._wheel, add="+")
+        self._binde = root.bind("<Escape>", lambda e: self.close(), add="+")
         if len(self.values) > 12:
             try:
                 self.root_focus.focus_set()
@@ -662,6 +727,7 @@ class Select(ctk.CTkFrame):
         try:
             root.unbind("<ButtonPress-1>", self._bind)
             root.unbind("<MouseWheel>", self._bindw)
+            root.unbind("<Escape>", self._binde)
         except Exception:
             pass
         if self.popup is not None:
@@ -692,6 +758,54 @@ def keep_drawn(frame, alpha=255):
     return False
 
 
+class Checks(tk.Canvas):
+    """Many small tick boxes on one canvas: opens at once, where a widget for each would take a while."""
+
+    def __init__(self, master, items, is_on, click):
+        self.sc = ctk.ScalingTracker.get_widget_scaling(master)
+        super().__init__(master, bg=C["air"], highlightthickness=0, bd=0, height=10, cursor="hand2")
+        self.items_, self.is_on, self.click = list(items), is_on, click
+        self._wide = 0
+        self.bind("<Configure>", lambda e: e.width != self._wide and self.draw())
+        self.bind("<Button-1>", self._press)
+
+    def set_items(self, items):
+        self.items_ = list(items)
+        self.draw()
+
+    def draw(self):
+        s, w = self.sc, self.winfo_width()
+        if w < 50:
+            return
+        self._wide = w
+        self.cols = max(2, int(w // (152 * s)))
+        self.cw, self.rh = w / self.cols, 30 * s
+        self.delete("all")
+        plain, bold = F(12), F(12, "bold")
+        for i, (name, mult) in enumerate(self.items_):
+            x, y, on = (i % self.cols) * self.cw, (i // self.cols + 0.5) * self.rh, self.is_on(name)
+            b = 8 * s
+            self.create_polygon(rrect_points(x + 1, y - b, x + 1 + 2 * b, y + b, 5 * s), smooth=True, width=1.5 * s,
+                                fill=C["accent"] if on else C["air"], outline=C["accent"] if on else C["muted"])
+            if on:
+                self.create_line(x + 1 + .5 * b, y, x + 1 + .85 * b, y + .4 * b, x + 1 + 1.5 * b, y - .45 * b,
+                                 fill=C["accent_t"], width=2 * s)
+            fam, size = (bold if on else plain).cget("family"), 14
+            t = self.create_text(x + 26 * s, y, anchor="w", text=name, fill=C["text"], font=(fam, -round(size * s)))
+            if mult:
+                self.create_text(self.bbox(t)[2] + 5 * s, y, anchor="w", text=f"{mult:g}x", fill=C["muted"],
+                                 font=(plain.cget("family"), -round(12 * s)))
+        self.configure(height=int(-(-len(self.items_) // self.cols) * self.rh) + 2)
+
+    def _press(self, ev):
+        if not self._wide:
+            return
+        i = int(ev.y // self.rh) * self.cols + int(ev.x // self.cw)
+        if 0 <= i < len(self.items_):
+            self.click(self.items_[i][0])
+            self.draw()
+
+
 class Pages(dict):
     """The pages by name. Each one is built the first time it is needed.
     A builder that yields can also be built piece by piece (step), without freezing the window."""
@@ -705,6 +819,9 @@ class Pages(dict):
         while name in self.todo:
             self.step(name)
         return super().__getitem__(name)
+
+    def done(self, name):
+        return name not in self.todo
 
     def step(self, name):
         """Build the next piece of a page."""
@@ -749,9 +866,14 @@ class App:
         self.hotkeys = HotkeyPoller(self.key_codes()) if IS_WIN else None
         self._key_wait = None          # the keybind that waits for its new key
         self.scaler = None                  # auto scale, while it looks for the reel
-        self.appraiser = self.angler = None
+        self.appraiser = self.angler = self.charger = None
+        self._charge_on = self._remembering = False
+        self.slot_pics = {}
+        self._player = self._unseen_since = None
+        self.no_pic = None
         self._angler_on = False
-        self.appr_win = None
+        self._appr_ended = ""            # why the last appraising stopped
+        self._appr_on = False
         self.started_at = None
         self.starting = 0
         self._count_id = None          # the pending countdown step
@@ -774,44 +896,104 @@ class App:
         self._roblox_ok = None
         self._roblox_t = 0.0
 
+        self.updater = Updater(BASE_DIR, VERSION, auto=lambda: self.ui.get("auto_update", False), busy=self.is_busy)
         self.build()
-        self.paint_first(self.root)
+        self.root.bind("<ButtonPress-1>", self._click_sound, add="+")
+        self.paint_first(self.root, lambda: self._pages_away(), lambda: self._pages_back())
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.log(f"{APP_NAME} v{VERSION} ready. Equip your rod, then press {self.key('run')}.")
+        if self.updater.result:                       # how the last update went
+            self.log(self.updater.result.get("text", ""))
         self.tick()
 
     @staticmethod
-    def paint_first(win):
+    def paint_first(win, away=None, back=None):
         """Opened or brought back from the taskbar, a window draws its parts one by one on black.
-        Keep it see-through until everything is drawn."""
-        busy = [False]
+        It is see-through before it comes up and shows once everything is drawn, so nothing flashes.
+        away: called when it was minimised, back: when it is in view again."""
+        job = [None]
 
-        def shown(ev):
-            if ev.widget is not win or busy[0]:
-                return
-            busy[0] = True
+        def alpha(v):
             try:
-                win.attributes("-alpha", 0.0)
-                win.update()
+                win.attributes("-alpha", v)
             except tk.TclError:                              # closed meanwhile
                 pass
-            finally:
-                busy[0] = False
-                try:
-                    win.attributes("-alpha", 1.0)
-                except tk.TclError:
+
+        def hide():
+            job[0] = None
+            try:
+                if win.state() != "iconic":
+                    return
+            except tk.TclError:
+                return
+            alpha(0.0)
+            if away is not None:
+                away()
+
+        def gone(ev):
+            if ev.widget is win and job[0] is None:
+                job[0] = win.after(250, hide)                # after Windows' own animation
+
+        def shown(ev):
+            if ev.widget is not win:
+                return
+            try:
+                if job[0] is not None:
+                    win.after_cancel(job[0])
+                    job[0] = None
+                    if float(win.attributes("-alpha")) > 0.9:      # back at once: it was never hidden
+                        return
+                end = time.perf_counter() + 1.2              # update() alone may never end while timers keep coming
+                win.update_idletasks()
+                while win.tk.dooneevent(2) and time.perf_counter() < end:       # 2: don't wait for more
                     pass
+            except tk.TclError:
+                return
+            finally:
+                alpha(1.0)
+            if back is not None:
+                win.after(20, back)
+        alpha(0.0)
+        win.bind("<Unmap>", gone, add="+")
         win.bind("<Map>", shown, add="+")
 
+    def _pages_away(self):
+        """Minimised: take the pages out that wait beside the visible one. Windows would redraw them all first."""
+        for name, page in self.pages.items():
+            if self.pages.done(name) and page is not self._on_stage:
+                page.place_forget()
+
+    def _pages_back(self):
+        """In view again: put them back one at a time, so each opens at once."""
+        if self.root.state() == "iconic":
+            return
+        for name, page in self.pages.items():
+            if self.pages.done(name) and page is not self._on_stage and not page.winfo_manager():
+                self._park(page)
+                if page.winfo_manager():
+                    self.root.after(10, self._pages_back)
+                return
+
     def set_icon(self):
-        """Title bar / taskbar: the Dexterity fish instead of the toolkit's default icon."""
+        """Title bar / taskbar: the theme's own fish or picture instead of the toolkit's default icon."""
         try:
             from PIL import Image, ImageDraw, ImageTk
-            f = next(d / "fish_mask.png" for d in ASSET_DIRS if (d / "fish_mask.png").exists())
-            fish = Image.open(f).convert("RGBA").getchannel("A").resize((210, 210), Image.LANCZOS)
-            im = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-            ImageDraw.Draw(im).rounded_rectangle((0, 0, 255, 255), 56, fill="#121826")
-            im.paste(Image.new("RGBA", (210, 210), "#22d3ee"), (23, 23), fish)
+            box, own = Image.new("RGBA", (256, 256), (0, 0, 0, 0)), CUSTOM_ART.get(C["theme_name"])
+            art = C["flavor"].get("app_icon") or C["flavor"].get("art", "fish_mask.png")      # always a fish (Furry: its own)
+            f = Path(own) if own and Path(own).exists() else next((d / art for d in ASSET_DIRS if (d / art).exists()), None)
+            if f is None:
+                art, f = "fish_mask.png", next(d / "fish_mask.png" for d in ASSET_DIRS if (d / "fish_mask.png").exists())
+            pic = Image.open(f).convert("RGBA")
+            if art == "fish_mask.png" and f.name == art:           # the fish, in the theme's colour
+                solid = Image.new("RGBA", pic.size, _rgb(C["accent"]) + (255,))
+                solid.putalpha(pic.getchannel("A"))
+                pic = solid
+            pic = pic.crop(pic.getchannel("A").getbbox())
+            k = 218 / max(pic.size)
+            pic = pic.resize((max(1, round(pic.width * k)), max(1, round(pic.height * k))), Image.LANCZOS)
+            im = box
+            ImageDraw.Draw(im).rounded_rectangle((0, 0, 255, 255), 56, fill=C["card"])
+            im.alpha_composite(pic, ((256 - pic.width) // 2, (256 - pic.height) // 2))
             self._icons = [ImageTk.PhotoImage(im.resize((n, n), Image.LANCZOS)) for n in (64, 32, 16)]
             self.root._iconbitmap_method_called = True        # or customtkinter puts its own back
             self.root.iconphoto(True, *self._icons)
@@ -822,8 +1004,10 @@ class App:
     def equip_name_for(self, mode):
         names = self.ui.setdefault("equip_names", {})
         if mode not in names:
-            legacy = {AUTO: self.cfg.equip_name_auto, "pinion": self.cfg.equip_name_pinion}.get(mode)
+            legacy = {AUTO: self.cfg.equip_name_auto if self.cfg.auto_equip or self.cfg.equip_name_auto != "no-life" else "", "pinion": self.cfg.equip_name_pinion}.get(mode)
             names[mode] = legacy or DEFAULT_EQUIP.get(mode, "")
+        elif mode == AUTO and names[mode] == "no-life" and not self.cfg.auto_equip:
+            names[mode] = ""                              # the old made-up name, not one the player typed
         elif mode in OLD_SEARCH and str(names[mode]).strip().lower() == OLD_SEARCH[mode]:
             names[mode] = DEFAULT_EQUIP[mode]
         return names[mode]
@@ -889,21 +1073,18 @@ class App:
             widget.configure(**kw)
 
     def card(self, parent, **kw):
-        return ctk.CTkFrame(parent, fg_color=C["card"], corner_radius=C["radius"], border_width=1,
-                            border_color=C["border"], **kw)
+        return ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0, **kw)
 
     def button(self, parent, text, cmd, **kw):
         kw.setdefault("height", 36)
         return ctk.CTkButton(parent, text=text, command=cmd, fg_color=C["card2"],
                              hover_color=C["card2_h"], text_color=C["text"],
-                             corner_radius=max(8, C["radius"] - 4), font=F(12), border_width=1,
-                             border_color=C["border"], **kw)
+                             corner_radius=8 if C["radius"] else 0, font=F(12, "bold"), border_width=0, **kw)
 
     def header(self, parent, text):
-        r = ctk.CTkFrame(parent, fg_color="transparent")
-        r.pack(fill="x", padx=14, pady=(18, 4))
-        ctk.CTkLabel(r, text=text, text_color=C["accent"], font=F(10, "bold"), height=16).pack(side="left")
-        tk.Frame(r, bg=C["border"], height=1).pack(side="left", fill="x", expand=True, padx=(10, 0))
+        tk.Frame(parent, bg=C["line"], height=1).pack(fill="x", padx=14, pady=(20, 0))
+        ctk.CTkLabel(parent, text=text.capitalize() if text.isupper() else text, text_color=C["text"], font=F(17, "bold"), height=24
+                     ).pack(anchor="w", padx=14, pady=(14, 4))
 
     def row(self, parent, label, sub=None):
         r = ctk.CTkFrame(parent, fg_color="transparent")
@@ -916,9 +1097,8 @@ class App:
         return r
 
     def scroll(self, parent, **kw):
-        kw.setdefault("border_width", 1)
-        return ctk.CTkScrollableFrame(parent, fg_color=C["card"], corner_radius=C["radius"],
-                                      border_color=C["border"], scrollbar_button_color=C["card2_h"],
+        kw.setdefault("border_width", 0)
+        return ctk.CTkScrollableFrame(parent, fg_color=C["air"], corner_radius=0, scrollbar_button_color=C["card2_h"],
                                       scrollbar_button_hover_color=C["muted"], **kw)
 
     def switch_widget(self, parent, text, var, cmd):
@@ -1015,92 +1195,78 @@ class App:
     # ----------------------------------------------------------------- layout
     def build(self):
         root = self.root
-        self.cam = self.cam_clock = None
         self.switch_vars = []
-        self.panel = None
         root.grid_columnconfigure(1, weight=1)
         root.grid_rowconfigure(0, weight=1)
         fl = C["flavor"]
 
-        side = ctk.CTkFrame(root, fg_color=C["card"], corner_radius=0, width=214, border_width=0)
+        side = ctk.CTkFrame(root, fg_color=C["side"], corner_radius=0, width=204, border_width=0)
         self.unseen = [w for w in (side,) if self.rebuilding and keep_drawn(w, 0)]
         side.grid(row=0, column=0, sticky="nsw")
         side.grid_propagate(False)
-        if fl.get("traffic"):
-            dots = tk.Canvas(side, width=70, height=20, bg=C["card"], highlightthickness=0)
-            for i, col in enumerate(("#ff5f57", "#febc2e", "#28c840")):
-                dots.create_oval(4 + i * 20, 4, 16 + i * 20, 16, fill=col, outline=blend(col, "#000000", 0.15))
-            dots.pack(anchor="w", padx=18, pady=(14, 0))
-        if fl.get("cam_map"):
-            self.build_cam_side(side)
+        side.pack_propagate(False)
         logo = ctk.CTkFrame(side, fg_color="transparent")
-        if not fl.get("cam_map"):
-            logo.pack(fill="x", padx=(16, 12), pady=(16 if not fl.get("traffic") else 8, 2))
-        art = None if fl.get("art_big") else theme_art(46)
+        logo.pack(fill="x", padx=(22, 8), pady=(20, 20))
+        art = theme_art(34)
         if art is not None:
-            ctk.CTkLabel(logo, text="", image=art, width=46).pack(side="left", padx=(0, 10))
+            ctk.CTkLabel(logo, text="", image=art, width=34).pack(side="left", padx=(0, 10))
         words = ctk.CTkFrame(logo, fg_color="transparent")
         words.pack(side="left", fill="x")
-        title = (fl.get("icon", "") + " " if fl.get("icon") else "") + fl.get("logo", "DEXTERITY")
-        ctk.CTkLabel(words, text=title, font=F(21 if art is not None else 24, "bold"), text_color=C["accent"]).pack(anchor="w")
-        ctk.CTkLabel(words, text=fl.get("tag", f"AUTO FISH  v{VERSION}"), font=F(10, "bold"),
-                     text_color=C["muted"]).pack(anchor="w")
-        self.nav, self._nav_on = {}, {}
-        icons = ("Home", "Angler", "Setup", "Keybinds", "Tuning", "Log", "Credits")
-        if not fl.get("cam_map"):
-            ctk.CTkFrame(side, fg_color=C["border"], height=1).pack(fill="x", padx=18, pady=(16, 10))
-        for name in (icons if not fl.get("cam_map") else ()):
-            b = ctk.CTkButton(side, text=f"   {name}", image=nav_icon(name, C["text"]), anchor="w",
-                              height=34 if fl.get("art_big") else 40,
-                              corner_radius=max(8, C["radius"] - 4), fg_color="transparent",
-                              hover_color=C["card2"], text_color=C["text"], font=F(13, "bold"),
-                              command=lambda n=name: self.show(n))
-            b.pack(fill="x", padx=12, pady=2)
-            self.nav[name] = b
+        ctk.CTkLabel(words, text="Dexterity", font=FD(19), text_color=C["text"], height=22).pack(anchor="w")
+        if fl.get("tag"):
+            ctk.CTkLabel(words, text=(lambda s: s.capitalize() if s.isupper() else s)(fl["tag"].split("  ")[0]), font=F(10), text_color=C["muted"], height=14).pack(anchor="w")
+        def home(w):                          # the logo takes you home
+            w.configure(cursor="hand2")
+            w.bind("<Button-1>", lambda e: self.show("Home"))
+            for k in w.winfo_children():
+                if isinstance(k, (ctk.CTkFrame, ctk.CTkLabel)):
+                    home(k)
+        home(logo)
+        self.nav, self._nav_on, self._nav_bar = {}, {}, {}
+        icons = PAGES
+        for name in icons:
+            if name == "Setup":
+                tk.Frame(side, bg=C["line"], height=1).pack(fill="x", padx=24, pady=9)
+            line = ctk.CTkFrame(side, fg_color="transparent", corner_radius=0, height=40)
+            line.pack(fill="x")
+            bar = tk.Frame(line, bg=C["side"], width=3)
+            bar.pack(side="left", fill="y", pady=8)
+            b = ctk.CTkButton(line, text=f"  {name}", image=nav_icon(name, C["muted"]), anchor="w", height=40,
+                              corner_radius=0, fg_color="transparent", hover_color=C["air"], text_color=C["muted"],
+                              font=F(13), border_spacing=0, command=lambda n=name: self.show(n))
+            b.pack(side="left", fill="both", expand=True, padx=(14, 0))
+            self.nav[name], self._nav_bar[name] = b, (line, bar)
 
         bottom = ctk.CTkFrame(side, fg_color="transparent")
-        bottom.pack(side="bottom", fill="x", padx=14, pady=16)
-        self.power = None
-        if fl.get("crt"):
-            pw = ctk.CTkFrame(side, fg_color=C["card2"], corner_radius=C["radius"])
-            pw.pack(side="bottom", fill="x", padx=14, pady=(0, 2))
-            self.power = ctk.CTkLabel(pw, text="Power left: 100%", font=F(12, "bold"),
-                                      text_color=C["text"], anchor="w")
-            self.power.pack(fill="x", padx=12, pady=(10, 2))
-            ur = ctk.CTkFrame(pw, fg_color="transparent")
-            ur.pack(fill="x", padx=12, pady=(0, 10))
-            ctk.CTkLabel(ur, text="Usage:", font=F(12, "bold"), text_color=C["text"]).pack(side="left")
-            self.usage = tk.Canvas(ur, width=90, height=18, bg=C["card2"], highlightthickness=0)
-            self.usage.pack(side="left", padx=(8, 0))
-            self._usage_n = -1
-        if fl.get("art_big"):
-            big = theme_art(150)
-            if big is not None:
-                ctk.CTkLabel(side, text="", image=big).pack(side="bottom", pady=(0, 0))
-                if fl.get("hello"):
-                    bub = ctk.CTkLabel(side, text=fl["hello"], font=F(11, "bold"), text_color=C["accent"],
-                                       fg_color=C["card2"], corner_radius=12, wraplength=170)
-                    bub.pack(side="bottom", padx=14, pady=(0, 4), ipadx=6, ipady=4)
-        ctk.CTkLabel(bottom, text="THEME", text_color=C["muted"], font=F(10, "bold")).pack(anchor="w")
-        ts = Select(bottom, list(THEMES), self.ui["theme"], self.set_theme, width=186)
+        bottom.pack(side="bottom", fill="x", padx=(22, 16), pady=18)
+        self.ver_lbl = ctk.CTkLabel(bottom, text=self._version_line(), text_color=C["muted"], font=F(11), height=18, cursor="hand2",
+                                    wraplength=164, justify="left")
+        self.ver_lbl.pack(anchor="w", pady=(0, 8))
+        self.ver_lbl.bind("<Button-1>", lambda e: self.updater.check())       # a click looks again
+        ctk.CTkLabel(bottom, text="Theme", text_color=C["muted"], font=F(11), height=18).pack(anchor="w")
+        ts = Select(bottom, list(THEMES), self.ui["theme"], self.set_theme, width=166, color=C["air"])
+        ts._label = lambda v: v.split(" (")[0]
         ts.set(self.ui["theme"])
-        ts.pack(fill="x", pady=(4, 12))
-        ctk.CTkLabel(bottom, text=f"made by {AUTHOR}" + ("  " + fl["icon"] if fl.get("icon") else ""),
-                     text_color=C["muted"], font=F(10)).pack(anchor="w")
+        ts.pack(fill="x", pady=(5, 0))
+        self.side_note = ctk.CTkFrame(side, fg_color="transparent")        # room for "a new version is ready"
+        self.build_update_note()
 
-        self.content = ctk.CTkFrame(root, fg_color=C["bg"], corner_radius=0)
+        self.content = ctk.CTkFrame(root, fg_color=C["air"], corner_radius=0)
         if self.rebuilding and keep_drawn(self.content, 0):
             self.unseen.append(self.content)
         self.content.grid(row=0, column=1, sticky="nsew")
         self.logbox = self.check_lbl = self.report_box = None      # made with their pages
         self._viz_key = None
-        self.stage = ctk.CTkFrame(self.content, fg_color=C["bg"], corner_radius=0)
-        self.stage.pack(fill="both", expand=True, padx=24, pady=20)
+        self.stage = ctk.CTkFrame(self.content, fg_color=C["air"], corner_radius=0)
+        self.stage.pack(fill="both", expand=True)
         self._on_stage = None
-        self.pages = Pages({n: ctk.CTkFrame(self.stage, fg_color=C["bg"], corner_radius=0) for n in icons},
-                           {"Home": self.build_home, "Angler": self.build_angler, "Setup": self.build_setup,
-                            "Keybinds": self.build_keys, "Tuning": self.build_tuning,
-                            "Log": self.build_log, "Credits": self.build_credits})
+        inner = self._inner
+        self.pages = Pages({n: ctk.CTkFrame(self.stage, fg_color=C["air"], corner_radius=0) for n in icons},
+                           {"Home": self.build_home, "Auto Appraise": self.build_appraise,
+                            "Angler": inner(self.build_angler), "Totems": inner(self.build_totems),
+                            "Setup": inner(self.build_setup),
+                            "Keybinds": inner(self.build_keys), "Tuning": inner(self.build_tuning),
+                            "Log": inner(self.build_log), "Credits": inner(self.build_credits)})
         for p in self.pages.values():
             keep_drawn(p)
         self.pages["Home"]
@@ -1108,6 +1274,15 @@ class App:
         self._shown = {}
         self.show(self.page)
         self.root.after(500, lambda p=self.pages: self._build_ahead(p))
+
+    @staticmethod
+    def _inner(builder):
+        """Most pages keep away from the edges; Home and Auto Appraise reach them."""
+        def build(page):
+            f = ctk.CTkFrame(page, fg_color="transparent", corner_radius=0)
+            f.pack(fill="both", expand=True, padx=(26, 14), pady=(28, 16))
+            return builder(f)
+        return build
 
     def _build_ahead(self, pages):
         """Build the other pages one by one while nothing is going on, so they open at once."""
@@ -1124,74 +1299,6 @@ class App:
                 pass
         self.root.after(1000 if busy else 30, lambda: self._build_ahead(pages))
 
-    # ----------------------------------------------------------------- security-cam sidebar
-    CAMS = (("Home", "01", "OFFICE"), ("Setup", "02", "SETUP"), ("Tuning", "03", "TUNING"),
-            ("Log", "04", "LOG ROOM"), ("Credits", "05", "CREDITS"), ("Angler", "06", "ANGLER"),
-            ("Keybinds", "07", "KEYBINDS"))
-
-    def build_cam_side(self, side):
-        bg = C["card"]
-        self.cam_clock = tk.Label(side, text="12:00 AM", bg=bg, fg=C["text"],
-                                  font=("Consolas", 24, "bold"), anchor="w")
-        self.cam_clock.pack(fill="x", padx=14, pady=(14, 0))
-        tk.Label(side, text="NIGHT SHIFT  \u00b7  FISCH", bg=bg, fg=C["muted"],
-                 font=("Consolas", 9, "bold"), anchor="w").pack(fill="x", padx=16)
-        self.cam = tk.Canvas(side, width=200, height=262, bg=bg, highlightthickness=0, cursor="hand2")
-        self.cam.pack(padx=7, pady=(10, 0))
-        self.cam_lbl = tk.Label(side, text="", bg=bg, fg=C["text"], font=(C["font"], 13, "bold"), anchor="w")
-        self.cam_lbl.pack(fill="x", padx=16, pady=(2, 0))
-        self.cam.bind("<Button-1>", self._cam_click)
-        self._draw_cam_map()
-
-    def _cam_nodes(self):
-        # page -> circle centre on the map
-        return {"Home": (148, 44), "Setup": (52, 92), "Tuning": (146, 132), "Log": (52, 164), "Credits": (148, 222),
-                "Angler": (48, 28), "Keybinds": (52, 230)}
-
-    def _draw_cam_map(self):
-        c = self.cam
-        c.delete("all")
-        wall = blend(C["card"], C["text"], 0.38)
-        lw = 3
-        # floor plan (rooms + corridors)
-        rooms = ((96, 14, 196, 76), (8, 56, 96, 128), (100, 98, 196, 168), (8, 142, 96, 194),
-                 (100, 186, 196, 256), (8, 6, 88, 50), (8, 204, 96, 256))
-        for (x0, y0, x1, y1) in rooms:
-            c.create_rectangle(x0, y0, x1, y1, outline=wall, width=lw)
-        for (x0, y0, x1, y1) in ((96, 40, 96, 52), (96, 120, 100, 120), (60, 128, 60, 142), (60, 194, 60, 204),
-                                 (148, 76, 148, 98), (148, 168, 148, 186), (96, 230, 100, 230)):
-            c.create_line(x0, y0, x1, y1, fill=C["card"], width=lw + 4)
-        # doorways / corridors
-        c.create_line(60, 128, 60, 142, fill=wall, width=1, dash=(3, 3))
-        c.create_line(60, 194, 60, 204, fill=wall, width=1, dash=(3, 3))
-        c.create_line(148, 76, 148, 98, fill=wall, width=1, dash=(3, 3))
-        c.create_line(148, 168, 148, 186, fill=wall, width=1, dash=(3, 3))
-        c.create_line(96, 92, 120, 92, fill=wall, width=1, dash=(3, 3))
-        c.create_line(96, 230, 120, 230, fill=wall, width=1, dash=(3, 3))
-        sel = getattr(self, "page", "Home")
-        for name, num, _ in self.CAMS:
-            x, y = self._cam_nodes()[name]
-            on = name == sel
-            r = 19 if on else 16
-            if on:
-                c.create_oval(x - r - 5, y - r - 5, x + r + 5, y + r + 5, fill="#2a5bd7", outline="")
-                c.create_polygon(x, y - r - 14, x - 7, y - r - 2, x + 7, y - r - 2, fill="#2a5bd7", outline="")
-                c.create_oval(x - 4, y - r - 20, x + 4, y - r - 12, fill="#2a5bd7", outline="")
-            c.create_oval(x - r, y - r, x + r, y + r, fill="#f2f2f2", outline="#111111", width=2)
-            c.create_oval(x - r + 3, y - r + 3, x + r - 3, y + r - 3, outline="#111111", width=1)
-            c.create_text(x, y + 1, text=num, fill="#0b0b0b", font=(C["font"], 15 if on else 13, "bold"))
-        label = next((f"CAM {n}  \u00b7  {t}" for p, n, t in self.CAMS if p == sel), "")
-        try:
-            self.cam_lbl.configure(text=label)
-        except Exception:
-            pass
-
-    def _cam_click(self, ev):
-        for name, (x, y) in self._cam_nodes().items():
-            if (ev.x - x) ** 2 + (ev.y - y) ** 2 <= 24 ** 2:
-                self.show(name)
-                return
-
     def show(self, name):
         if Select._open is not None:
             Select._open.close()
@@ -1206,15 +1313,12 @@ class App:
         for n, b in self.nav.items():
             if self._nav_on.get(n) == (n == name):
                 continue
-            self._nav_on[n] = n == name
-            col = C["accent"] if n == name else C["text"]
-            b.configure(fg_color=C["sel"] if n == name else "transparent", text_color=col,
-                        image=nav_icon(n, col))
-        if getattr(self, "cam", None) is not None and C["flavor"].get("cam_map"):
-            try:
-                self._draw_cam_map()
-            except Exception:
-                pass
+            on = self._nav_on[n] = n == name
+            col = C["text"] if on else C["muted"]
+            line, bar = self._nav_bar[n]
+            line.configure(fg_color=C["air"] if on else "transparent")
+            bar.configure(bg=C["accent"] if on else C["side"])
+            b.configure(text_color=col, font=F(13, "bold" if on else "normal"), image=nav_icon(n, C["accent"] if on else C["muted"]))
 
     def _park(self, page):
         """Keep a page next to the visible area at its present size (resizing leaves it alone)."""
@@ -1225,98 +1329,97 @@ class App:
             page.place_forget()
 
     def page_title(self, parent, text, sub):
-        ctk.CTkLabel(parent, text=text, font=F(24, "bold"), text_color=C["text"]).pack(anchor="w")
-        ctk.CTkLabel(parent, text=sub, font=F(12), text_color=C["muted"]).pack(anchor="w", pady=(0, 12))
+        ctk.CTkLabel(parent, text=text, font=FD(30), text_color=C["text"], height=38).pack(anchor="w", padx=14)
+        ctk.CTkLabel(parent, text=sub, font=F(13), text_color=C["muted"], height=22).pack(anchor="w", padx=14, pady=(3, 10))
 
     # ----------------------------------------------------------------- Home
+    def _ready_text(self):
+        if self._needs_name():
+            return "Type your rod's name below, or turn Auto-equip off." if self.cfg.auto_equip else \
+                "Stand at the water and hold your rod, then press Start."
+        return "Stand at the water, then press Start."
+
+    def _needs_name(self):
+        """'Any rod' can't know which rod to look for in the bag."""
+        return self.cfg.detector_mode == AUTO and not (self.cfg.equip_rod or "").strip()
+
+    def _mark_equip(self):
+        """An empty rod name can't be missed: a hint in the box, a frame around it and a line of text."""
+        need = self._needs_name()
+        hot = need and self.cfg.auto_equip
+        self.show_val("equipbox", self.equip_ent, border_color=C["accent"] if need else C["card2"])
+        self.show_val("equiplab", self.equip_lab,
+                      text="Type your rod's name here" if need else "Equip this rod from the bag",
+                      text_color=C["accent"] if need else C["muted"])
+        if self._equip_hint != need:
+            self._equip_hint = need
+            self.equip_ph.place(x=12, rely=0.5, anchor="w") if need else self.equip_ph.place_forget()
+        return hot
+
     def build_home(self, page):
-        top = ctk.CTkFrame(page, fg_color="transparent")
-        top.pack(fill="x")
+        air = ctk.CTkFrame(page, fg_color=C["air"], corner_radius=0)
+        air.pack(fill="x")
+        top = ctk.CTkFrame(air, fg_color="transparent")
+        top.pack(fill="x", padx=40, pady=(28, 14))
+        self.main_btn = ctk.CTkButton(top, text="\u25B6   Start fishing", height=58, width=236, corner_radius=10 if C["radius"] else 0,
+                                      font=FD(19), fg_color=C["accent"], text_color=C["accent_t"],
+                                      hover_color=C["accent_h"], command=self.toggle)
+        self.main_btn.pack(side="right", anchor="n")
+        self.prev_btn = ctk.CTkButton(top, text="  Preview", image=nav_icon("eye", C["muted"]), width=120, height=58,
+                                      corner_radius=10 if C["radius"] else 0, font=F(13, "bold"), fg_color=C["air"],
+                                      hover_color=C["card2"], text_color=C["muted"], command=self.toggle_preview)
+        self.prev_btn.pack(side="right", anchor="n", padx=(8, 10))
         left = ctk.CTkFrame(top, fg_color="transparent")
         left.pack(side="left", fill="x", expand=True)
-        ctk.CTkLabel(left, text=C["flavor"].get("page_title", "Dashboard"), font=F(24, "bold"),
-                     text_color=C["text"]).pack(anchor="w")
-        self.status = ctk.CTkLabel(left, text="Ready.", text_color=C["muted"], anchor="w",
-                                   justify="left", wraplength=520, font=F(12, "bold"))
-        self.status.pack(anchor="w")
-        self.pill = ctk.CTkLabel(top, text="IDLE", width=124, height=34, corner_radius=17,
-                                 fg_color=C["card2"], text_color=C["muted"], font=F(12, "bold"))
-        self.pill.pack(side="right")
-        self.night = None
-        if C["flavor"].get("crt") and not C["flavor"].get("feed"):
-            nb = ctk.CTkFrame(top, fg_color="transparent")
-            nb.pack(side="right", padx=(0, 18))
-            self.night = ctk.CTkLabel(nb, text="12 AM", font=ctk.CTkFont("Consolas", 30, "bold"),
-                                      text_color=C["text"])
-            self.night.pack(anchor="e")
-            self.night_sub = ctk.CTkLabel(nb, text="Night 1", font=ctk.CTkFont("Consolas", 11, "bold"),
-                                          text_color=C["muted"])
-            self.night_sub.pack(anchor="e")
+        self.pill = ctk.CTkLabel(left, text="Ready to fish", font=FD(30), text_color=C["text"], height=38, anchor="w")
+        self.pill.pack(anchor="w")
+        self.status = ctk.CTkLabel(left, text="", text_color=C["muted"], anchor="w", justify="left", height=22,
+                                   wraplength=400, font=F(13))
+        self.status.pack(anchor="w", pady=(3, 0))
+        sc = ctk.ScalingTracker.get_widget_scaling(self.root)
+        left.bind("<Configure>", lambda e: self.show_val("wrap", self.status, wraplength=max(180, int(e.width / sc) // 10 * 10 - 6)))
 
-        stats = ctk.CTkFrame(page, fg_color="transparent")
-        stats.pack(fill="x", pady=(14, 8))
-        self.stat = {}
-        spec = (("catches", "CAUGHT", C["green"]), ("lost", "GOT AWAY", C["red"]),
-                ("rate", "PER HOUR", C["accent"]), ("runtime", "RUNTIME", C["amber"]))
-        for i, (key, name, col) in enumerate(spec):
-            c = self.card(stats)
-            c.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 5, 0 if i == 3 else 5))
-            stats.grid_columnconfigure(i, weight=1, uniform="stat")
-            head = ctk.CTkFrame(c, fg_color="transparent")
-            head.pack(fill="x", padx=14, pady=(12, 0))
-            ctk.CTkLabel(head, text="\u25CF", text_color=col, font=F(12)).pack(side="left")
-            ctk.CTkLabel(head, text="  " + name, font=F(10, "bold"), text_color=C["muted"]).pack(side="left")
-            v = ctk.CTkLabel(c, text="0", font=F(26, "bold"), text_color=C["text"])
-            v.pack(anchor="w", padx=14, pady=(2, 12))
-            self.stat[key] = v
-
-        viz = self.card(page)
-        viz.pack(fill="x", pady=8)
-        hdr = ctk.CTkFrame(viz, fg_color="transparent")
-        hdr.pack(fill="x", padx=16, pady=(12, 4))
-        crt = C["flavor"].get("crt")
-        ctk.CTkLabel(hdr, text="CAM 01  \u00b7  LAKE" if crt else "LIVE MINIGAME", text_color=C["muted"],
-                     font=F(10, "bold")).pack(side="left")
-        self.rec = None
-        if crt and not C["flavor"].get("feed"):
-            self.rec = ctk.CTkLabel(hdr, text="\u25CF REC", text_color=C["red"], font=F(10, "bold"))
-            self.rec.pack(side="left", padx=(12, 0))
-        self.viz_info = ctk.CTkLabel(hdr, text="", text_color=C["muted"], font=ctk.CTkFont("Consolas", 11))
+        # the live reel: it lies on the water line, across the whole page, and takes the room that is left
+        self.viz = tk.Canvas(page, height=150, bg=C["water"], highlightthickness=0, bd=0)
+        self._feed_img = self._feed_size = self._reel = None
+        water = ctk.CTkFrame(page, fg_color=C["water"], corner_radius=0)
+        water.pack(side="bottom", fill="x")
+        self.viz.pack(fill="both", expand=True)
+        w = ctk.CTkFrame(water, fg_color="transparent")
+        w.pack(fill="x", padx=40, pady=(4, 22))
+        cr = ctk.CTkFrame(w, fg_color="transparent")
+        cr.pack(fill="x", pady=(0, 14))
+        ctk.CTkLabel(cr, text="Catch", text_color=C["muted"], font=F(12), height=20).pack(side="left", padx=(0, 14))
+        self.viz_info = ctk.CTkLabel(cr, text="", text_color=C["muted"], font=F(12), height=20, width=150, anchor="e")
         self.viz_info.pack(side="right")
-        feed = C["flavor"].get("feed")
-        self.viz = tk.Canvas(viz, height=196 if feed else 128,
-                             bg=blend(C["card"], "#000000", 0.4) if crt else C["card"], highlightthickness=0, bd=0)
-        self._feed_img = None
-        self._feed_size = None
-        self.viz.pack(fill="x", padx=16, pady=(0, 6))
-        leg = ctk.CTkFrame(viz, fg_color="transparent")
-        if not feed:
-            leg.pack(fill="x", padx=16, pady=(0, 12))
-        else:
-            ctk.CTkFrame(viz, fg_color="transparent", height=6).pack()
-        for txt, col in (("your bar", C["text"]), ("holding", C["green"]), ("fish", C["accent"]),
-                         ("catch progress", C["amber"])):
-            ctk.CTkLabel(leg, text="\u25A0", text_color=col, width=14, font=F(11)).pack(side="left")
-            ctk.CTkLabel(leg, text=txt + "     ", text_color=C["muted"], font=F(10)).pack(side="left")
-        self.fps_lbl = ctk.CTkLabel(leg, text="", text_color=C["muted"], font=F(10))
-        self.fps_lbl.pack(side="right")
+        self.prog_lbl = ctk.CTkLabel(cr, text="", text_color=C["text"], font=F(12, "bold"), height=20, width=48)
+        self.prog_lbl.pack(side="right", padx=(8, 0))
+        self.prog = ctk.CTkProgressBar(cr, height=6, corner_radius=3, border_width=0, fg_color=C["card2"],
+                                       progress_color=C["card2"])
+        self.prog.set(0)
+        self.prog.pack(side="left", fill="x", expand=True)
+        self._prog_v = 0.0
 
-        quick = self.card(page)
-        quick.pack(fill="x", pady=8)
-        qr = ctk.CTkFrame(quick, fg_color="transparent")
-        qr.pack(fill="x", padx=16, pady=(12, 6))
-        ctk.CTkLabel(qr, text="ROD", text_color=C["muted"], font=F(10, "bold"), width=46, anchor="w"
-                     ).pack(side="left", padx=(0, 6))
-        fw = 232 if C["font"] == "Consolas" else 266          # wide letters: leave room for the switches
-        self.rod_sel = Select(qr, list(ROD_PROFILES), PROFILE_LABEL[self.cfg.detector_mode],
-                              self.set_rod, width=fw)
+        nums = ctk.CTkFrame(w, fg_color="transparent")
+        nums.pack(fill="x", pady=(0, 16))
+        self.stat = {}
+        for i, (key, name) in enumerate((("catches", "caught"), ("lost", "got away"), ("rate", "per hour"), ("runtime", "runtime"))):
+            nums.grid_columnconfigure(i, weight=1, uniform="stat")
+            self.stat[key] = ctk.CTkLabel(nums, text="0", font=FD(36, light=True), text_color=C["text"], height=42)
+            self.stat[key].grid(row=0, column=i, sticky="w")
+            ctk.CTkLabel(nums, text=name, font=F(12), text_color=C["muted"], height=20).grid(row=1, column=i, sticky="w")
+        tk.Frame(w, bg=C["line"], height=1).pack(fill="x")
+
+        qr = ctk.CTkFrame(w, fg_color="transparent")
+        qr.pack(fill="x", pady=(14, 14))
+        qr.grid_columnconfigure(0, weight=3, uniform="rod")
+        qr.grid_columnconfigure(1, weight=2, uniform="rod")
+        ctk.CTkLabel(qr, text="Rod", text_color=C["muted"], font=F(12), height=20).grid(row=0, column=0, sticky="w")
+        self.rod_sel = Select(qr, list(ROD_PROFILES), PROFILE_LABEL[self.cfg.detector_mode], self.set_rod, width=300, height=38)
         self.rod_sel.set(PROFILE_LABEL[self.cfg.detector_mode])
-        self.rod_sel.pack(side="left")
-        ctk.CTkButton(qr, text="Auto Appraise", width=126, height=32, fg_color=C["card2"],
-                      hover_color=C["card2_h"], text_color=C["text"], border_width=1,
-                      border_color=C["accent"], font=F(12, "bold"),
-                      command=self.open_appraise).pack(side="right")
-        ctk.CTkLabel(qr, text="EQUIP", text_color=C["muted"], font=F(10, "bold")).pack(side="left", padx=(14, 6))
+        self.rod_sel.grid(row=1, column=0, sticky="ew", pady=(5, 0), padx=(0, 24))
+        self.equip_lab = ctk.CTkLabel(qr, text="", text_color=C["muted"], font=F(12), height=20)
+        self.equip_lab.grid(row=0, column=1, sticky="w")
         self.apply_equip_name(self.cfg.detector_mode, self.equip_name_for(self.cfg.detector_mode))
         self.equip_var = tk.StringVar(value=self.cfg.equip_rod)
         self._equip_sync = False
@@ -1327,11 +1430,17 @@ class App:
             self.apply_equip_name(self.cfg.detector_mode, self.equip_var.get().strip())
             self.save()
         self.equip_var.trace_add("write", on_equip)
-        ctk.CTkEntry(qr, textvariable=self.equip_var, width=60, height=32,
-                     corner_radius=max(6, C["radius"] - 4) if C["radius"] else 0, border_width=1, fg_color=C["card2"], border_color=C["border"],
-                     text_color=C["text"], font=F(12)).pack(side="left", fill="x", expand=True, padx=(0, 10))
-        er = ctk.CTkFrame(quick, fg_color="transparent")
-        er.pack(fill="x", padx=16, pady=(4, 8))
+        self.equip_ent = ctk.CTkEntry(qr, textvariable=self.equip_var, height=38, corner_radius=8 if C["radius"] else 0,
+                                      border_width=2, fg_color=C["card2"], border_color=C["card2"], text_color=C["text"], font=F(13))
+        self.equip_ent.grid(row=1, column=1, sticky="ew", pady=(5, 0))
+        # an entry that follows a variable can't show a hint of its own
+        self.equip_ph = ctk.CTkLabel(self.equip_ent, text="for example: kraken", text_color=C["muted"], fg_color=C["card2"],
+                                     font=F(13), height=22, cursor="xterm")
+        self.equip_ph.bind("<Button-1>", lambda e: self.equip_ent.focus_set())
+        self._equip_hint = None
+
+        er = ctk.CTkFrame(w, fg_color="transparent")
+        er.pack(fill="x", pady=(0, 14))
 
         def quick_switch(text, get, set_, log=None):
             var = tk.BooleanVar(value=bool(get()))
@@ -1346,7 +1455,7 @@ class App:
             sw.pack(side="left")
             self.switch_vars.append((var, get))
             if text != "Low-end PC":
-                tk.Frame(er, bg=C["card"], width=1, height=1).pack(side="left", expand=True, before=sw)
+                tk.Frame(er, bg=C["water"], width=1, height=1).pack(side="left", expand=True, before=sw)
         for text, get, set_, log in (
                 ("Low-end PC", lambda: self.cfg.low_perf, lambda v: setattr(self.cfg, "low_perf", v),
                  lambda on: "Low-end PC mode " + ("on: lighter scanning, no animations, no debug files" if on else "off")
@@ -1359,55 +1468,342 @@ class App:
                  lambda on: "Quick cast " + ("on: just taps to cast" if on else "off")),
                 ("Smooth reeling", lambda: self.cfg.reel_clicks == "smooth", self.set_smooth, None)):
             quick_switch(text, get, set_, log)
-        chips = ctk.CTkFrame(quick, fg_color="transparent")
-        chips.pack(fill="x", padx=16, pady=(2, 12))
+        tk.Frame(w, bg=C["line"], height=1).pack(fill="x")
+
+        ex = ctk.CTkFrame(w, fg_color="transparent")
+        ex.pack(fill="x", pady=(12, 0))
         self.chip = {}
-        for key, label in (("pc", "Perfect casts"), ("succ", "Success"), ("notes", "Notes"),
-                           ("fps", "Scan")):
-            c = ctk.CTkFrame(chips, fg_color=C["card2"], corner_radius=10)
-            c.pack(side="left", padx=(0, 8))
-            ctk.CTkLabel(c, text=label, text_color=C["muted"], font=F(10)).pack(side="left", padx=(10, 6), pady=5)
-            v = ctk.CTkLabel(c, text="-", text_color=C["text"], font=F(11, "bold"))
-            v.pack(side="left", padx=(0, 10))
-            self.chip[key] = v
-        self.spark = tk.Canvas(chips, height=26, width=200, bg=C["card"], highlightthickness=0, bd=0)
+        for key, label in (("pc", "Perfect casts"), ("succ", "Success"), ("notes", "Notes"), ("fps", "Scan")):
+            c = ctk.CTkFrame(ex, fg_color="transparent")
+            c.pack(side="left", padx=(0, 24))
+            ctk.CTkLabel(c, text=label, text_color=C["muted"], font=F(12), height=20).pack(side="left", padx=(0, 6))
+            self.chip[key] = ctk.CTkLabel(c, text="-", text_color=C["text"], font=F(12, "bold"), height=20)
+            self.chip[key].pack(side="left")
+        self.spark = tk.Canvas(ex, height=22, width=130, bg=C["water"], highlightthickness=0, bd=0)
         self.spark.pack(side="right")
-        ctk.CTkLabel(chips, text="catches / min", text_color=C["muted"], font=F(9)).pack(side="right", padx=(0, 6))
+        ctk.CTkLabel(ex, text="Per minute", text_color=C["muted"], font=F(12), height=20).pack(side="right", padx=(0, 10))
 
-        btns = ctk.CTkFrame(page, fg_color="transparent")
-        if C["flavor"].get("feed"):
-            self.build_wall_panel(page)
+    # ----------------------------------------------------------------- Setup
+    def slot_row(self, parent, label, attr, sub=None):
+        """Pick a hotbar slot, 3 to 9 (1 is the rod, 2 the bag)."""
+        s = self.slot_buttons(self.row(parent, label, sub), attr)
+        s.pack(side="right")
+        return s
+
+    def slot_buttons(self, r, attr):
+        if str(getattr(self.cfg, attr)) not in "3456789" or not getattr(self.cfg, attr):
+            setattr(self.cfg, attr, "")
+
+        def on(v):
+            setattr(self.cfg, attr, v)
+            self.save()
+        s = ctk.CTkSegmentedButton(r, values=list("3456789"), command=on, height=34, font=F(12, "bold"), corner_radius=8 if C["radius"] else 0,
+                                   border_width=2, fg_color=C["card2"], unselected_color=C["card2"], unselected_hover_color=C["card2_h"],
+                                   selected_color=C["accent"], selected_hover_color=C["accent_h"], text_color=C["text"], dynamic_resizing=True)
+        s.set(getattr(self.cfg, attr))
+        paint = lambda *_: [b.configure(text_color=C["accent_t"] if n == getattr(self.cfg, attr) else C["text"], width=34)
+                            for n, b in s._buttons_dict.items()]
+        s.configure(command=lambda v: (on(v), paint()))
+        paint()
+        return s
+
+    def build_totems(self, page):
+        for k in ("tottitle", "totsub", "totbtn", "chargebtn", "chargelbl"):
+            self._shown.pop(k, None)
+        top = ctk.CTkFrame(page, fg_color="transparent")
+        top.pack(fill="x", padx=14)
+        self.totem_btn = ctk.CTkButton(top, text="", width=176, height=50, corner_radius=8 if C["radius"] else 0, font=F(14, "bold"),
+                                       command=self.toggle_totems)
+        self.totem_btn.pack(side="right", padx=(12, 0))
+        left = ctk.CTkFrame(top, fg_color="transparent")
+        left.pack(side="left", fill="x", expand=True)
+        self.totem_title = ctk.CTkLabel(left, text="Totems", font=FD(27), text_color=C["text"], height=36, anchor="w")
+        self.totem_title.pack(fill="x")
+        self.totem_lbl = ctk.CTkLabel(left, text="", font=F(12), text_color=C["muted"], height=20, anchor="w", justify="left", wraplength=500)
+        self.totem_lbl.pack(fill="x", pady=(2, 0))
+        s = ctk.ScalingTracker.get_widget_scaling(self.root)
+        self.night = tk.Canvas(page, bg=C["air"], highlightthickness=0, bd=0, height=round(178 * s))
+        self.night.pack(fill="x", pady=(6, 4))
+        self._night_key = None
+        self.night.bind("<Configure>", lambda e: self.draw_night())
+        yield
+        f = self.scroll(page)
+        f.pack(fill="both", expand=True)
+        self.totem_row(f, "sun", "Auto-Totem", "Day? Uses a Sundial to skip to night.", "Sundial slot", "totem_sundial_key", "totem_sundial")
+        self.totem_row(f, "Totems", "Auto-Aurora", "Night? Uses an Aurora Totem.", "Aurora slot", "totem_aurora_key", "totem_auto")
+        self.slider(f, "Aurora Totems at most", "totem_max", 1, 20, 19, lambda v: f"{int(v)} per run", sub="They cost about 500,000 C$ each")
+        yield
+        r = self.icon_row(f, "eye", "Day or night icon", "Stand in the game with no reel open, then press Look")
+        self.button(r, "Look", self.look_at_sky, width=90).pack(side="right")
+        self.sky_lbl = ctk.CTkLabel(r, text="", text_color=C["text"], font=F(12, "bold"))
+        self.sky_lbl.pack(side="right", padx=12)
+        yield
+        self.header(f, "Recharge a Keeperbound rod")
+        ctk.CTkLabel(f, text=("Stand at the Keepers Altar at night, rod in slot 1 and Enchant Relics in the slot below, then press Start. "
+                              "It only uses a relic when the altar says it refills power, and only plain Enchant Relics (about 5% each)."),
+                     text_color=C["muted"], font=F(12), justify="left", wraplength=620).pack(anchor="w", padx=14, pady=(0, 4))
+        self.slot_row(f, "Enchant Relics are in slot", "recharge_key")
+        self.slider(f, "Refill up to", "recharge_target", 10, 100, 90, lambda v: f"{int(v)}%")
+        self.slider(f, "Use at most", "recharge_max", 1, 30, 29, lambda v: f"{int(v)} relics")
+        r = ctk.CTkFrame(f, fg_color="transparent")
+        r.pack(fill="x", padx=14, pady=(8, 0))
+        self.charge_btn = self.button(r, "", self.toggle_recharge, width=190, height=40)
+        self.charge_btn.configure(fg_color=C["accent"], hover_color=C["accent_h"], text_color=C["accent_t"])
+        self.charge_btn.pack(side="left")
+        self.charge_lbl = ctk.CTkLabel(r, text="", text_color=C["text"], font=F(12), wraplength=420, justify="left")
+        self.charge_lbl.pack(side="left", padx=14)
+        yield
+        self.totem_row(f, "timer", "Use another item on a timer", "Between two fish: takes it, clicks, takes the rod again.", "Slot", "timed_item_key", "timed_item")
+        self.slider(f, "Use it every", "timed_item_every_min", 1, 60, 59, lambda v: f"{int(v)} min")
+
+    def icon_row(self, parent, icon, label, sub):
+        tk.Frame(parent, bg=C["line"], height=1).pack(fill="x", padx=14, pady=(8, 0))
+        r = ctk.CTkFrame(parent, fg_color="transparent")
+        r.pack(fill="x", padx=14, pady=(10, 4))
+        ctk.CTkLabel(r, text="", image=nav_icon(icon, C["text"]), width=24).pack(side="left", padx=(0, 14))
+        left = ctk.CTkFrame(r, fg_color="transparent")
+        left.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(left, text=label, text_color=C["text"], font=F(13, "bold"), height=20).pack(anchor="w")
+        ctk.CTkLabel(left, text=sub, text_color=C["muted"], font=F(11), height=16).pack(anchor="w")
+        return r
+
+    def totem_row(self, parent, icon, label, sub, slot, key, attr):
+        """Icon, what it does, its hotbar slot and its switch, all in one line."""
+        r = self.icon_row(parent, icon, label, sub)
+        get = lambda: getattr(self.cfg, attr)
+        var = tk.BooleanVar(value=bool(get()))
+        self.switch_vars.append((var, get))
+
+        def cb():
+            setattr(self.cfg, attr, var.get())
+            self.save()
+            self.sync_switches()
+        sw = self.switch_widget(r, "", var, cb)
+        sw.configure(width=38)
+        sw.pack(side="right", padx=(14, 0))
+        self.slot_buttons(r, key).pack(side="right")
+        ctk.CTkLabel(r, text=slot, text_color=C["muted"], font=F(11)).pack(side="right", padx=(8, 10))
+
+    def toggle_totems(self):
+        self.cfg.totem_auto = not self.cfg.totem_auto
+        self.save()
+        self.sync_switches()
+        self._totem_tick()
+
+    def _totem_words(self):
+        """(title, line below) of the page: what the totems are doing."""
+        run = getattr(getattr(self.bot, "engine", self.bot), "totems", None) if self.bot.is_running else None
+        if not self.cfg.totem_auto:
+            return "Totems are off", "Keeps an aurora over your fishing spot: Sundial by day, Aurora Totem by night."
+        if not self.cfg.totem_aurora_key:
+            return "Which slot?", "Pick the hotbar slot of your Aurora Totem below."
+        if run is None:
+            return "Ready for tonight", "Starts together with fishing."
+        if run.planner.over:
+            return "Totems stopped", run.planner.over[:1].upper() + run.planner.over[1:] + "."
+        seen, story = getattr(run, "seen", None), getattr(run, "story", [])
+        if seen is None or not seen.time:
+            return "Looking at the sky", "Runs by itself while you fish."
+        last = story[-1][0] if story else ""
+        title = ("It's day" if seen.time == "day" else "It's night") + \
+            (", Sundial used" if last == "sundial" else ", Aurora totem used" if last == "aurora" else ", aurora is on" if seen.aurora else "")
+        if getattr(run.last, "why", "").startswith("this night") and not seen.aurora:
+            return title, "It can't know how long this night lasts yet, so it saves the Aurora Totem for the next one."
+        ago = max(0, int(time.time() - run.seen_at))
+        ago = f"{ago // 5 * 5} seconds" if ago < 60 else f"{ago // 60} min"
+        return title, f"Runs by itself while you fish. Last look at the sky: {ago} ago."
+
+    def _totem_tick(self):
+        title, sub = self._totem_words()
+        self.show_val("tottitle", self.totem_title, text=title)
+        self.show_val("totsub", self.totem_lbl, text=sub)
+        on = self.cfg.totem_auto
+        self.show_val("totbtn", self.totem_btn, text="Turn off totems" if on else "Turn on totems", fg_color=C["text"] if on else C["accent"],
+                      hover_color=blend(C["text"], C["air"], 0.15) if on else C["accent_h"], text_color=C["air"] if on else C["accent_t"])
+        self.draw_night()
+
+    def draw_night(self):
+        """The night as a line with four stops. Only drawn again when something happened."""
+        c = self.night
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 200 or h < 60:
+            return
+        run = getattr(getattr(self.bot, "engine", self.bot), "totems", None) if self.bot.is_running else None
+        story = tuple(getattr(run, "story", ()))
+        stops = [k for k in ("day", "sundial", "night", "aurora") if k != "sundial" or self.cfg.totem_sundial]
+        key = (w, h, story, tuple(stops), bool(self.cfg.totem_auto))
+        if key == self._night_key:
+            return
+        self._night_key = key
+        c.delete("all")
+        s = ctk.ScalingTracker.get_widget_scaling(self.root)
+        y, dim, when = round(98 * s), blend(C["air"], C["text"], 0.30), dict(story)
+        X = {k: 32 * s + i * (w - 150 * s) / (len(stops) - 1) for i, k in enumerate(stops)}
+        c.create_line(0, y, w, y, fill=dim, width=max(1, round(s)))
+        last = next((k for k in reversed(stops) if k in when), None)
+        for a, b in zip(stops, stops[1:]):
+            if a in when and b in when:
+                c.create_line(X[a], y, X[b], y, fill=C["accent"], width=round(3 * s))
+        fam = F(13).cget("family")
+        names = {"day": ("Day seen", "Day"), "sundial": ("Sundial used", "Sundial"), "night": ("Night seen", "Night"), "aurora": ("Aurora used", "Aurora")}
+        for k in stops:
+            on, r = k in when, 6 * s
+            c.create_oval(X[k] - r, y - r, X[k] + r, y + r, fill=C["accent"] if on else C["air"], outline=C["accent"] if on else dim, width=round(2 * s))
+            c.create_text(X[k] - r, y + 42 * s, anchor="w", text=names[k][0 if on else 1], fill=C["text"] if on else C["muted"], font=(fam, -round(13 * s), "bold"))
+            if on:
+                c.create_text(X[k] - r, y + 61 * s, anchor="w", text=time.strftime("%I:%M %p", time.localtime(when[k])).lstrip("0"),
+                              fill=C["muted"], font=(fam, -round(12 * s)))
+        at = last or "night"
+        img = self._sky_photo("sun" if at in ("day", "sundial") else "moon", round(50 * s), C["text"] if last else dim)
+        if img is not None:
+            c.create_image(X[at], y - 50 * s, image=img)
+        if last:
+            for i, half in enumerate((20, 25, 14)):
+                c.create_line(X[at] - half * s, y + (13 + 5 * i) * s, X[at] + half * s, y + (13 + 5 * i) * s, fill=blend(C["air"], C["text"], (0.45, 0.3, 0.18)[i]), width=max(1, round(1.5 * s)))
+
+    def _sky_photo(self, what, size, color):
+        k = ("sky", what, size, color)
+        cache = self.__dict__.setdefault("_sprites", {})
+        if k not in cache:
+            cache[k] = None
+            try:
+                import math
+                from PIL import Image, ImageDraw, ImageTk
+                n = size * 4
+                m = Image.new("L", (n, n), 0)
+                d = ImageDraw.Draw(m)
+                if what == "moon":
+                    d.ellipse((n * .06, n * .06, n * .94, n * .94), fill=255)
+                    d.ellipse((n * .36, n * -.06, n * 1.12, n * .70), fill=0)
+                else:
+                    d.ellipse((n * .28, n * .28, n * .72, n * .72), fill=255)
+                    for i in range(8):
+                        a, b = math.cos(i * math.pi / 4), math.sin(i * math.pi / 4)
+                        d.line((n / 2 + a * n * .33, n / 2 + b * n * .33, n / 2 + a * n * .46, n / 2 + b * n * .46), fill=255, width=n // 16)
+                im = Image.new("RGBA", (n, n), _rgb(color) + (255,))
+                im.putalpha(m)
+                cache[k] = ImageTk.PhotoImage(im.resize((size, size), Image.LANCZOS))
+            except Exception:
+                pass
+        return cache[k]
+
+    def toggle_recharge(self):
+        if self.charger is not None and self.charger.running:
+            self.charger.stop()
+            return
+        from autofisch.sovereign import Recharger
+        self.stop()                                # never two things clicking at once
+        for tool in (self.appraiser, self.angler, self.scaler, self.charger):
+            if tool is not None:
+                tool.stop()
+        self.charger = Recharger(self.cfg.recharge_key, self.cfg.recharge_max, self.cfg.recharge_target,
+                                 lambda m: self.root.after(0, lambda: self.log(m)))
+        self.root.attributes("-topmost", False)    # this window must not cover the altar's
+        self.charger.start()
+        self.root.lower()
+        self._charge_on = True
+        self.log(f"Recharge: started, {self.key('stop')} to stop")
+
+    def _charge_tick(self):
+        a = self.charger
+        on = a is not None and a.running
+        if self._charge_on and not on:             # it ended: show why
+            self._charge_on = False
+            self.root.attributes("-topmost", self.ui["topmost"] and not self.bot.is_running)
+            if not self.bot.is_running and not a._stop.is_set():
+                self.show("Totems")
+                self.root.lift()
+        if self.pages.done("Totems"):
+            self.show_val("chargebtn", self.charge_btn, text=f"\u25A0  Stop  ({self.key('stop')})" if on else "\u25B6  Start recharging")
+            self.show_val("chargelbl", self.charge_lbl, text="" if a is None else a.message + (f"  \u00b7  {a.done} used" if on else ""))
+
+    def look_at_sky(self):
+        rect = find_roblox_client_rect() if IS_WIN else None
+        text = "Roblox not found"
+        if rect:
+            try:
+                import mss
+                import numpy as np
+                from autofisch.totems import hud_region, read_hud
+                x, y, w, h = hud_region(rect[2], rect[3])
+                with mss.mss() as sct:
+                    img = np.asarray(sct.grab({"left": rect[0] + x, "top": rect[1] + y, "width": w, "height": h}))[:, :, :3]
+                see = read_hud(img, rect[3])
+                text = "Can't see the icon" if see.time is None else ("Day" if see.time == "day" else "Night") + \
+                    (", aurora is on" if see.aurora else "")
+            except Exception as e:
+                self.log(f"Day / night: {e}")
+                text = "Could not look"
+        self.sky_lbl.configure(text=text)
+
+    # ----------------------------------------------------------------- updates
+    def is_busy(self):
+        """Anything that must not be cut off by a restart."""
+        return bool(self.starting or self._equip_pending or self.bot.is_running or self.scaler is not None
+                    or any(t is not None and t.running for t in (self.appraiser, self.angler, self.charger)))
+
+    def build_update_note(self):
+        """Bottom of the side bar: only there while there is something to say."""
+        f = self.side_note
+        tk.Frame(f, bg=C["line"], height=1).pack(fill="x", pady=(0, 12))
+        self.up_head = ctk.CTkLabel(f, text="", text_color=C["text"], font=F(12, "bold"), height=20, anchor="w")
+        self.up_head.pack(fill="x")
+        self.up_text = ctk.CTkLabel(f, text="", text_color=C["muted"], font=F(11), wraplength=162, justify="left", anchor="w")
+        self.up_text.pack(fill="x", pady=(2, 8))
+        self.up_btn = ctk.CTkButton(f, text="", height=36, corner_radius=8 if C["radius"] else 0, fg_color=C["accent"],
+                                    hover_color=C["accent_h"], text_color=C["accent_t"], font=F(13, "bold"), command=self._update_click)
+        self._up_shown = None
+
+    def _update_click(self):
+        u = self.updater
+        (u.restart if u.state == "ready" else u.install if u.state in ("new", "error") and u.version else u.check)()
+
+    def _version_line(self):
+        """Says "up to date" only when GitHub really answered in the last day."""
+        u = self.updater
+        if u.state == "checking":
+            say = "looking..."
+        elif u.version and u.state not in ("idle", "latest"):
+            say = f"{u.version} is out"
+        elif u.state == "error":
+            say = "couldn't look"
+        elif not u.up_to_date():
+            say = ""
         else:
-            btns.pack(fill="x", pady=(10, 4))
-        self.main_btn = ctk.CTkButton(btns, text=C["flavor"].get("start", "\u25B6   START") + f"  ({self.key('run')})",
-                                      height=58, corner_radius=C["radius"] + 2, font=F(19, "bold"),
-                                      fg_color=C["accent"], text_color=C["accent_t"],
-                                      hover_color=C["accent_h"], command=self.toggle)
-        self.main_btn.pack(side="left", fill="x", expand=True)
-        self.prev_btn = ctk.CTkButton(btns, text="\u25C9  Preview", width=150, height=58,
-                                      corner_radius=C["radius"] + 2, font=F(14, "bold"),
-                                      fg_color=C["card2"], hover_color=C["card2_h"], text_color=C["text"],
-                                      border_width=1, border_color=C["border"], command=self.toggle_preview)
-        self.prev_btn.pack(side="left", padx=(10, 0))
-        if not C["flavor"].get("feed"):
-            ctk.CTkLabel(page, text=f"{self.key('run')} start / stop      {self.key('stop')} emergency stop      Preview = watch detection, no clicks",
-                         text_color=C["muted"], font=F(11)).pack(pady=(6, 0))
-        if C["flavor"].get("skin") == "night":
-            ch = tk.Canvas(page, height=30, bg=C["bg"], highlightthickness=0, cursor="hand2")
-            ch.pack(fill="x", side="bottom", pady=(0, 2))
+            say = "up to date" if re.fullmatch(r"[\d.]+", VERSION) else "test version"
+        return f"v{VERSION}" + (f"  \u00b7  {say}" if say else "")
 
-            def chev(e=None):
-                ch.delete("all")
-                w = max(200, ch.winfo_width())
-                col = blend(C["bg"], C["text"], 0.55)
-                x0, x1 = w * 0.18, w * 0.82
-                ch.create_rectangle(x0, 4, x1, 28, fill=blend(C["bg"], C["text"], 0.10),
-                                    outline=blend(C["bg"], C["text"], 0.35), width=2)
-                for cx in (w * 0.5,):
-                    for dy in (0, 8):
-                        ch.create_line(cx - 16, 21 - dy, cx, 11 - dy, cx + 16, 21 - dy, fill=col, width=3)
-            ch.bind("<Configure>", chev)
-            ch.bind("<Button-1>", lambda e: self.show("Log"))
+    def _show_update(self):
+        u = self.updater
+        line = self._version_line()
+        if line != self.ver_lbl.cget("text"):
+            self.ver_lbl.configure(text=line, text_color=C["accent"] if line.endswith("is out") else C["muted"])
+        now = (u.state, u.text, u.percent, u.version, self.ui.get("auto_update", False))
+        if now == self._up_shown:
+            return
+        self._up_shown = now
+        show = u.state in ("new", "downloading", "unpacking", "ready", "restarting") or (u.state == "error" and u.version)
+        if show:
+            head, text, btn = {
+                "new": (f"Version {u.version} is out", f"You have {VERSION}", "Update"),
+                "downloading": (f"Getting {u.version}", f"{u.percent}%  you can go on fishing", ""),
+                "unpacking": (f"Getting {u.version}", "Almost there", ""),
+                "ready": (f"Version {u.version} is ready", "Restarts Dexterity. Your settings stay.", "Restart"),
+                "restarting": ("Restarting", "One moment", "")}.get(u.state, ("Update didn't work", u.text, "Try again"))
+            self.up_head.configure(text=head)
+            self.up_text.configure(text=text)
+            if btn:
+                self.up_btn.configure(text=btn)
+                self.up_btn.pack(fill="x")
+            else:
+                self.up_btn.pack_forget()
+            if not self.side_note.winfo_manager():
+                self.side_note.pack(side="bottom", fill="x", padx=(22, 16))
+        elif self.side_note.winfo_manager():
+            self.side_note.pack_forget()
+        if self.pages.done("Setup"):
+            self.up_state.configure(text={"checking": "Looking...", "latest": f"You have the newest version ({VERSION})", "idle": f"You have {VERSION}",
+                                          "error": u.text or "Could not look"}.get(u.state, f"Version {u.version} is out"))
 
     # ----------------------------------------------------------------- Setup
     def build_setup(self, page):
@@ -1418,16 +1814,15 @@ class App:
                  ("2", "Equip your rod", "Hold the rod yourself before pressing Start."),
                  ("3", f"Press {self.key('run')}", "Leave Rod on 'Auto' for any rod skin. Roblox is focused for you."))
         for num, head, text in steps:
-            r = ctk.CTkFrame(f, fg_color=C["card2"], corner_radius=C["radius"] - 2)
-            r.pack(fill="x", padx=10, pady=6)
-            dot = ctk.CTkFrame(r, width=36, height=36, corner_radius=18, fg_color=C["accent"])
-            dot.pack(side="left", padx=14, pady=12)
-            ctk.CTkLabel(dot, text=num, width=16, height=20, text_color=C["accent_t"], fg_color="transparent",
-                         font=F(16, "bold")).place(relx=0.5, rely=0.5, anchor="center")
+            tk.Frame(f, bg=C["line"], height=1).pack(fill="x", padx=14, pady=(10, 0))
+            r = ctk.CTkFrame(f, fg_color="transparent")
+            r.pack(fill="x", padx=14, pady=(14, 2))
+            ctk.CTkLabel(r, text=num, width=44, height=30, anchor="nw", text_color=C["text"], font=FD(28, light=True)
+                         ).pack(side="left", anchor="n")
             col = ctk.CTkFrame(r, fg_color="transparent")
             col.pack(side="left", fill="x", expand=True)
-            ctk.CTkLabel(col, text=head, text_color=C["text"], font=F(14, "bold"), height=22).pack(anchor="w")
-            ctk.CTkLabel(col, text=text, text_color=C["muted"], font=F(11), justify="left", height=18,
+            ctk.CTkLabel(col, text=head, text_color=C["text"], font=F(17, "bold"), height=24).pack(anchor="w")
+            ctk.CTkLabel(col, text=text, text_color=C["muted"], font=F(12), justify="left", height=20,
                          wraplength=560).pack(anchor="w")
         yield
         self.header(f, "CHECK")
@@ -1459,6 +1854,15 @@ class App:
                               "\u2022 HDR off in Windows if the setup check says capture is black\n"
                               "\u2022 Stand still at the water facing it, rod in slot 1"),
                      text_color=C["muted"], font=F(11), justify="left").pack(anchor="w", padx=14)
+        yield
+        self.header(f, "UPDATES")
+        self.switch(f, "Update by itself", lambda: self.ui.get("auto_update", False), lambda v: self.ui.__setitem__("auto_update", v),
+                    sub="Gets new versions from GitHub and starts them while you are not fishing. Off: it only tells you")
+        r = self.row(f, "Version", None)
+        self.button(r, "Check now", lambda: self.updater.check(), width=110).pack(side="right")
+        self.up_state = ctk.CTkLabel(r, text="", text_color=C["muted"], font=F(12))
+        self.up_state.pack(side="right", padx=12)
+        self._up_shown = None
         yield
         self.header(f, "TEST")
         for txt, cmd in (("Test cast  (your character should cast)", self.test_cast),
@@ -1555,8 +1959,9 @@ class App:
         cfg["count"] = n
         self.save()
         self.stop()                                # never two things clicking at once
-        if self.appraiser is not None:
-            self.appraiser.stop()
+        for tool in (self.appraiser, self.charger):
+            if tool is not None:
+                tool.stop()
         self.angler = AutoAngler(n, cfg.get("special", False), lambda m: self.root.after(0, lambda: self.log(m)))
         self.root.attributes("-topmost", False)    # this window must not cover the Angler's words
         self.angler.start()
@@ -1630,14 +2035,14 @@ class App:
                 self.toggle()
         elif name == "stop":
             self.stop()
-            for tool in (self.appraiser, self.angler, self.scaler):
+            for tool in (self.appraiser, self.angler, self.scaler, self.charger):
                 if tool is not None:
                     tool.stop()
         elif name == "appraise":
             if appraising:
                 self.appraiser.stop()
                 return
-            self.open_appraise()
+            self.pages["Auto Appraise"]                   # its texts live there
             self.appr_toggle()
         elif name == "angler":
             self.pages["Angler"]                          # its texts live there
@@ -1663,7 +2068,7 @@ class App:
                     lambda v: "never" if int(v) == 0 else f"{int(v)}")
         self.header(f, "THEME IMAGE")
         yield
-        r = self.row(f, "Picture for this theme", "Any PNG/JPG/GIF you have - shown in the sidebar and Credits")
+        r = self.row(f, "Picture for this theme", "Any PNG/JPG/GIF you have - shown in the sidebar, on Credits and as the fish in the live reel")
         ctk.CTkButton(r, text="Reset", width=70, fg_color=C["card2"], hover_color=C["card2_h"],
                       text_color=C["text"], font=F(12), command=self.reset_art).pack(side="right")
         ctk.CTkButton(r, text="Choose image...", width=130, fg_color=C["accent"], hover_color=C["accent_h"],
@@ -1734,6 +2139,23 @@ class App:
         self.switch(f, "Anti-perfect catch", lambda: self.cfg.avoid_perfect_catch,
                     lambda v: setattr(self.cfg, "avoid_perfect_catch", v), sub="Slip off the fish once per catch")
         self.switch(f, "Keep this window on top", lambda: self.ui["topmost"], self.set_topmost)
+        self.switch(f, "Button sounds", lambda: self.ui.get("sounds", True), lambda v: self.ui.__setitem__("sounds", v),
+                    sub="Quiet clicks in this window. The fishing itself never makes a sound")
+        r_ = self.row(f, "Sound volume")
+        vol = ctk.CTkLabel(r_, text=f"{self.ui.get('sound_vol', 25)}%", text_color=C["accent"], font=F(12, "bold"), width=70, anchor="e")
+        vol.pack(side="right")
+
+        def on_vol(v):
+            self.ui["sound_vol"] = int(round(v))
+            vol.configure(text=f"{int(round(v))}%")
+            self.save()
+        sl = ctk.CTkSlider(f, from_=5, to=100, number_of_steps=19, command=on_vol, fg_color=C["card2"], progress_color=C["accent"],
+                           button_color=C["accent"], button_hover_color=C["accent_h"], height=16)
+        sl.set(self.ui.get("sound_vol", 25))
+        sl.bind("<ButtonRelease-1>", lambda e: self.sound("tap"))
+        sl.pack(fill="x", padx=14, pady=(0, 6))
+        self.switch(f, "Status strip over the game", lambda: self.ui.get("strip", True),
+                    lambda v: self.ui.__setitem__("strip", v), sub="One line of text at the top: what it does, your fish, the time")
         yield
         self.switch(f, "Save debug snapshots", lambda: self.ui.get("debug", True), self.set_debug,
                     sub="Saves a few minigame frames to fisch_debug\\v6 to help fix problems")
@@ -1748,12 +2170,6 @@ class App:
         self.slider(f, "Stop after", "session_minutes", 0, 480, 96,
                     lambda v: "never" if int(v) == 0 else f"{int(v)} min",
                     sub="Ends the session between fish")
-        self.switch(f, "Use a hotbar item every few minutes", lambda: self.cfg.timed_item,
-                    lambda v: setattr(self.cfg, "timed_item", v),
-                    sub="Totem, sundial, bait crate... - holds it, clicks once, then takes the rod back")
-        yield
-        self.entry(f, "Item hotbar slot", "timed_item_key", sub="3-9 (1 is the rod, 2 is the Equipment Bag)")
-        self.slider(f, "Use it every", "timed_item_every_min", 1, 60, 59, lambda v: f"{int(v)} min")
         self.switch(f, "Lower Roblox graphics on start", lambda: self.cfg.lower_graphics,
                     lambda v: setattr(self.cfg, "lower_graphics", v),
                     sub="Presses Shift+F10 a few times (needs Graphics Mode: Manual) - smoother on low-end PCs")
@@ -1829,9 +2245,9 @@ class App:
         self.hud.overrideredirect(True)
         self.hud.attributes("-topmost", True)
         self.hud.attributes("-alpha", 0.92)
-        self.hud.configure(bg=C["card"])
-        self.hud_lbl = tk.Label(self.hud, text="", bg=C["card"], fg=C["text"], padx=16, pady=8,
-                                font=(C["font"], 11, "bold"))
+        self._hud_at = None
+        self.hud.configure(bg=C["side"])
+        self.hud_lbl = tk.Label(self.hud, text="", bg=C["side"], fg=C["text"], padx=18, pady=7, font=(C["font"], 11))
         self.hud_lbl.pack()
         self.hud_on = False
         if IS_WIN:
@@ -1911,80 +2327,62 @@ class App:
         return f" or {self.key(name)}" if self.ui["keys"][name] else ""
 
     def open_appraise(self):
-        if getattr(self, "appr_win", None) is not None:
-            try:
-                self.appr_win.deiconify()
-                self.appr_win.lift()
-                return
-            except Exception:
-                self.appr_win = None
-        cfg = self.ui.setdefault("appraise", {"count": 20, "delay": 2.5})
-        w = ctk.CTkToplevel(self.root)
-        w.title(f"{APP_NAME} - Auto Appraise")
-        w.geometry("600x760")
-        self.paint_first(w)
-        w.configure(fg_color=C["bg"])
-        w.attributes("-topmost", True)
-        self.appr_win = w
+        self.show("Auto Appraise")
 
-        def closed():
-            if self.appraiser is not None:
-                self.appraiser.stop()
-            self.appr_win = None
-            w.destroy()
-        w.protocol("WM_DELETE_WINDOW", closed)
-        foot = ctk.CTkFrame(w, fg_color=C["card"], corner_radius=C["radius"])      # always in sight
-        foot.pack(side="bottom", fill="x", padx=12, pady=(0, 12))
-        f = self.scroll(w, border_width=0)
-        f.pack(fill="both", expand=True, padx=12, pady=(12, 8))
+    def build_appraise(self, page):
+        cfg = self.ui.setdefault("appraise", {"count": 20, "delay": 2.5})
+        foot = ctk.CTkFrame(page, fg_color=C["water"], corner_radius=0)              # always in sight
+        foot.pack(side="bottom", fill="x")
+        f = self.scroll(page)
+        f.pack(fill="both", expand=True, padx=(26, 10), pady=(28, 0))
+        self.page_title(f, "Auto Appraise", "Appraises one fish again and again until it gets a mutation you want. "
+                                            "Needs the Appraise Anywhere gamepass.")
 
         def step(num, head, text):
+            tk.Frame(f, bg=C["line"], height=1).pack(fill="x", padx=14, pady=(10, 0))
             r = ctk.CTkFrame(f, fg_color="transparent")
-            r.pack(fill="x", padx=10, pady=(12, 2))
-            dot = ctk.CTkFrame(r, width=28, height=28, corner_radius=14, fg_color=C["accent"])
-            dot.pack(side="left", anchor="n", padx=(0, 10), pady=2)
-            ctk.CTkLabel(dot, text=num, width=12, height=16, text_color=C["accent_t"], fg_color="transparent",
-                         font=F(13, "bold")).place(relx=0.5, rely=0.5, anchor="center")
+            r.pack(fill="x", padx=14, pady=(14, 2))
+            ctk.CTkLabel(r, text=num, width=44, height=30, anchor="nw", text_color=C["text"], font=FD(28, light=True)
+                         ).pack(side="left", anchor="n")
             col = ctk.CTkFrame(r, fg_color="transparent")
             col.pack(side="left", fill="x", expand=True)
-            ctk.CTkLabel(col, text=head, text_color=C["text"], font=F(13, "bold"), height=20).pack(anchor="w")
-            ctk.CTkLabel(col, text=text, text_color=C["muted"], font=F(11), justify="left").pack(anchor="w")
-        ctk.CTkLabel(f, text="Auto Appraise  (Appraise Anywhere gamepass)", text_color=C["text"],
-                     font=F(15, "bold")).pack(anchor="w", padx=10, pady=(8, 2))
-        ctk.CTkLabel(f, text="Appraises one fish again and again until it gets a mutation you want.\n"
-                             "You need the gamepass, and every appraisal costs C$.",
-                     text_color=C["muted"], font=F(11), justify="left").pack(anchor="w", padx=10)
-        step("1", "Get your fish ready in Roblox",
-             "Put the fish in your hotbar and hold it. Then open your bag and\n"
-             "click the fish, so that you can see the Appraise button.")
-        step("2", "Show the macro where the buttons are",
-             "Press Set, then move your mouse onto the button in Roblox.\n"
-             "Don't click, just keep it there for 3 seconds. You only do this once.")
+            ctk.CTkLabel(col, text=head, text_color=C["text"], font=F(17, "bold"), height=24).pack(anchor="w")
+            ctk.CTkLabel(col, text=text, text_color=C["muted"], font=F(12), justify="left", height=20, wraplength=620).pack(anchor="w")
+            return col
+
+        def line(col, label, sub=None):
+            r = ctk.CTkFrame(col, fg_color="transparent")
+            r.pack(fill="x", pady=(8, 0))
+            ctk.CTkLabel(r, text=label, text_color=C["text"], font=F(12), height=20).pack(side="left")
+            if sub:
+                ctk.CTkLabel(r, text=sub, text_color=C["muted"], font=F(12), height=20).pack(side="left", padx=(8, 0))
+            return r
+        step("1", "Hold your fish",
+             "Put it in your hotbar and hold it. Then open your bag and click the fish, so that you see the Appraise button.")
+        col = step("2", "Show where the buttons are",
+                   "Press Set, then rest your mouse on the button in Roblox for 3 seconds. Don't click. You only do this once.")
         status = {}
-        rows = (("appraise", "Appraise button", None),
-                ("confirm", "Yes / confirm button", "only if the game asks you to confirm"))
-        for key, label, sub in rows:
-            r = self.row(f, label, sub)
-            st = ctk.CTkLabel(r, text="", text_color=C["muted"], font=F(11), width=110, anchor="e")
-            ctk.CTkButton(r, text="Clear", width=56, fg_color=C["card2"], hover_color=C["card2_h"],
-                          text_color=C["text"], font=F(11),
-                          command=lambda k=key: (cfg.pop(k, None), self.save(), refresh())).pack(side="right")
-            ctk.CTkButton(r, text="Set", width=56, fg_color=C["accent"], hover_color=C["accent_h"],
-                          text_color=C["accent_t"], font=F(11, "bold"),
-                          command=lambda k=key: pick(k, 3)).pack(side="right", padx=(0, 6))
-            st.pack(side="right", padx=(0, 8))
-            status[key] = st
+        for key, label, sub in (("appraise", "Appraise button", None),
+                                ("confirm", "Yes / confirm button", "only if the game asks you to confirm")):
+            r = line(col, label, sub)
+            self.button(r, "Set", lambda k=key: pick(k, 3), width=72, height=34).pack(side="right")
+            ctk.CTkButton(r, text="Clear", width=56, height=34, fg_color="transparent", hover_color=C["card2"],
+                          text_color=C["muted"], font=F(12), command=lambda k=key: (cfg.pop(k, None), self.save(), refresh())
+                          ).pack(side="right", padx=(0, 6))
+            status[key] = ctk.CTkLabel(r, text="", text_color=C["muted"], font=F(12, "bold"), width=110, anchor="e")
+            status[key].pack(side="right", padx=(0, 6))
 
         def refresh():
             for k, st in status.items():
                 v = cfg.get(k)
-                st.configure(text="\u2714 set" if v else "not set",
-                             text_color=C["green"] if v else C["muted"])
+                st.configure(text="\u2714 set" if v else "not set", text_color=C["accent"] if v else C["muted"])
 
         def pick(key, left):
+            if not page.winfo_exists():
+                return
             if left > 0:
                 status[key].configure(text=f"hover... {left}", text_color=C["amber"])
-                w.after(1000, lambda: pick(key, left - 1))
+                self.root.after(1000, lambda: pick(key, left - 1))
                 return
             rect = find_roblox_client_rect() if IS_WIN else None
             pt = to_rel(rect, *get_cursor_pos()) if rect else None
@@ -1998,113 +2396,139 @@ class App:
         known = [n for group in (MUTATIONS, ATTRIBUTES, EVENT_MUTATIONS) for n, _ in group]
         have = cfg.get("wanted")
         cfg["wanted"] = [n for n in known if n in have] if isinstance(have, list) else []
-        step("3", "Pick the mutations you want",
-             "It stops as soon as your fish gets one of them.\n"
-             "If you pick none, it never stops for a good one.")
-        r = self.row(f, "Stop when it gets")
-        picked = ctk.CTkLabel(r, text="", text_color=C["accent"], font=F(11, "bold"))
-        ctk.CTkButton(r, text="Clear", width=56, fg_color=C["card2"], hover_color=C["card2_h"],
-                      text_color=C["text"], font=F(11),
-                      command=lambda: want(None)).pack(side="right")
-        picked.pack(side="right", padx=(0, 8))
-        chips = {}
-
-        def paint(name):
-            on = name in cfg["wanted"]
-            chips[name].configure(fg_color=C["accent"] if on else C["card2"],
-                                  hover_color=C["accent_h"] if on else C["card2_h"],
-                                  text_color=C["accent_t"] if on else C["text"])
+        col = step("3", "Which mutations do you want to keep?",
+                   "It stops as soon as your fish gets one of them. If you pick none, it never stops for a good one.")
+        yield
+        r = ctk.CTkFrame(col, fg_color="transparent")
+        r.pack(fill="x", pady=(8, 6))
+        picked = ctk.CTkLabel(r, text="", text_color=C["accent"], font=F(12, "bold"), height=28)
 
         def want(name):
             """Click = on / off; None = all off."""
-            old = list(cfg["wanted"])
+            old = cfg["wanted"]
             cfg["wanted"] = [n for n in known if (n in old) != (n == name)] if name else []
-            for n in ([name] if name else old):
-                paint(n)
             picked.configure(text=f"{len(cfg['wanted'])} picked")
             self.save()
-        for title, group in (("", MUTATIONS), ("Shiny / size", ATTRIBUTES), ("Only during events", EVENT_MUTATIONS)):
-            if title:
-                ctk.CTkLabel(f, text=title, text_color=C["muted"], font=F(10, "bold"), height=16
-                             ).pack(anchor="w", padx=14, pady=(8, 2))
-            grid = ctk.CTkFrame(f, fg_color="transparent")
-            grid.pack(fill="x", padx=12)
-            for i, (name, mult) in enumerate(group):
-                grid.grid_columnconfigure(i % 4, weight=1, uniform="m")
-                chips[name] = ctk.CTkButton(grid, text=name + (f"  {mult:g}x" if mult else ""), width=60, height=26,
-                                            corner_radius=8, font=F(11), command=lambda n=name: want(n))
-                chips[name].grid(row=i // 4, column=i % 4, sticky="ew", padx=2, pady=2)
-                paint(name)
-        picked.configure(text=f"{len(cfg['wanted'])} picked")
-        nv = tk.StringVar(value=str(cfg.get("count", 20)))
-        dv = tk.StringVar(value=str(cfg.get("delay", 2.5)))
-        step("4", "Choose how many times",
-             "It stops after this many, even if you didn't get your mutation.")
-        r = self.row(f, "How many appraisals")
-        ctk.CTkEntry(r, textvariable=nv, width=70, fg_color=C["card2"], border_color=C["border"],
-                     text_color=C["text"], font=F(12)).pack(side="right")
-        r = self.row(f, "Seconds between appraisals", "raise it if appraisals get skipped")
-        ctk.CTkEntry(r, textvariable=dv, width=70, fg_color=C["card2"], border_color=C["border"],
-                     text_color=C["text"], font=F(12)).pack(side="right")
-        prog = ctk.CTkLabel(foot, text="", text_color=C["text"], font=F(12), wraplength=530, justify="left")
-        btn = ctk.CTkButton(foot, text="\u25B6  Start appraising", height=44, fg_color=C["accent"],
-                            hover_color=C["accent_h"], text_color=C["accent_t"], font=F(14, "bold"))
+            if name is None:
+                checks.draw()
+        groups = {"All year": MUTATIONS, "Shiny and size": ATTRIBUTES, "Events": EVENT_MUTATIONS}
+        tabs = {}
 
-        ended = [""]                       # why the last run stopped
+        def tab(name):
+            for n, (b, u) in tabs.items():
+                b.configure(text_color=C["text"] if n == name else C["muted"])
+                u.configure(bg=C["accent"] if n == name else C["air"])
+            checks.set_items(groups[name])
+        for name in groups:
+            t = ctk.CTkFrame(r, fg_color="transparent")
+            t.pack(side="left", padx=(0, 18))
+            b = ctk.CTkButton(t, text=name, width=20, height=26, fg_color="transparent", hover_color=C["card2"],
+                              text_color=C["muted"], font=F(12, "bold"), command=lambda n=name: tab(n))
+            b.pack()
+            u = tk.Frame(t, bg=C["air"], height=2)
+            u.pack(fill="x", padx=5)
+            tabs[name] = (b, u)
+        ctk.CTkButton(r, text="Clear all", width=70, height=28, fg_color="transparent", hover_color=C["card2"],
+                      text_color=C["muted"], font=F(12), command=lambda: want(None)).pack(side="right")
+        picked.pack(side="right", padx=(0, 8))
+        checks = self.appr_checks = Checks(col, MUTATIONS, lambda n: n in cfg["wanted"], want)
+        self.appr_tab, self.appr_want = tab, want
+        checks.pack(fill="x", pady=(0, 16))
+        tab("All year")
+        picked.configure(text=f"{len(cfg['wanted'])} picked")
+
+        nv = self.appr_count = tk.StringVar(value=str(cfg.get("count", 20)))
+        dv = self.appr_delay = tk.StringVar(value=str(cfg.get("delay", 2.5)))
+        fr = ctk.CTkFrame(foot, fg_color="transparent")
+        fr.pack(fill="x", padx=40, pady=(16, 16))
+        btn = self.appr_btn = ctk.CTkButton(fr, text="", height=58, width=236, corner_radius=10 if C["radius"] else 0,
+                                            fg_color=C["accent"], hover_color=C["accent_h"], text_color=C["accent_t"], font=FD(19))
+        btn.pack(side="right", padx=(16, 0))
+        ctk.CTkLabel(fr, text="4", width=44, height=30, anchor="nw", text_color=C["text"], font=FD(28, light=True)
+                     ).pack(side="left", anchor="n")
+        lf = ctk.CTkFrame(fr, fg_color="transparent")
+        lf.pack(side="left", fill="x", expand=True)
+        r = ctk.CTkFrame(lf, fg_color="transparent")
+        r.pack(anchor="w")
+        box = dict(width=58, height=34, border_width=0, corner_radius=8 if C["radius"] else 0, fg_color=C["card2"], text_color=C["text"], font=F(13))
+        ctk.CTkLabel(r, text="Stop after", text_color=C["text"], font=F(17, "bold")).pack(side="left", padx=(0, 10))
+        ctk.CTkEntry(r, textvariable=nv, **box).pack(side="left")
+        ctk.CTkLabel(r, text="tries,", text_color=C["text"], font=F(12)).pack(side="left", padx=(8, 8))
+        ctk.CTkEntry(r, textvariable=dv, **box).pack(side="left")
+        ctk.CTkLabel(r, text="seconds apart", text_color=C["text"], font=F(12)).pack(side="left", padx=8)
+        prog = self.appr_lbl = ctk.CTkLabel(lf, text="", text_color=C["muted"], font=F(12), wraplength=430, justify="left", height=20)
+        prog.pack(anchor="w", pady=(5, 0))
+        shown = {}                                       # this page's own: an old page may still be there for a moment
+
+        def put(name, widget, **kw):
+            if shown.get(name) != kw:
+                shown[name] = kw
+                widget.configure(**kw)
+        said = [""]                                      # what was wrong with the numbers, until the next start
 
         def done(why):
-            ended[0] = why
-            self.root.after(0, lambda: btn.winfo_exists() and btn.configure(text="\u25B6  Start appraising"))
+            self._appr_ended = why
 
         def toggle():
             if self.appraiser is not None and self.appraiser.running:
                 self.appraiser.stop()
                 return
             if not cfg.get("appraise"):
-                prog.configure(text="Set the Appraise button first (step 2).", text_color=C["red"])
+                said[0] = "Set the Appraise button first (step 2)."
                 return
             self.stop()                    # fishing, a countdown or an equip: never both at once
-            if self.angler is not None:
-                self.angler.stop()
+            for tool in (self.angler, self.charger):
+                if tool is not None:
+                    tool.stop()
             try:
                 n, d = max(1, int(nv.get())), max(0.8, float(dv.get()))
                 if not 0.8 <= float(dv.get() or 0) + 0.8 <= 3600:
                     raise ValueError
                 cfg["count"], cfg["delay"] = n, d
             except ValueError:
-                prog.configure(text="Count and seconds must be numbers.", text_color=C["red"])
+                said[0] = "Tries and seconds must be numbers."
                 return
             self.save()
-            ended[0] = ""
+            said[0] = self._appr_ended = ""
             self.appraiser = AutoAppraiser(tuple(cfg["appraise"]),
                                            tuple(cfg["confirm"]) if cfg.get("confirm") else None, None,
                                            cfg["count"], cfg["delay"],
                                            lambda m: self.root.after(0, lambda: self.log(m)), done,
                                            wanted=cfg["wanted"])
+            self.root.attributes("-topmost", False)      # this window must not cover the bag
             self.appraiser.start()
-            btn.configure(text=f"\u25A0  Stop ({self.key('stop')})")
+            self.root.lower()
+            self._appr_on = True
             self.log(f"Auto appraise: {cfg['count']} appraisals, {self.key('stop')} to stop")
 
         def tick():
-            if self.appr_win is None:
+            if not btn.winfo_exists():                   # the theme was changed: a new page has its own
                 return
             a = self.appraiser
-            if a is not None:
-                seen, why = getattr(a, "last_seen", ""), ended[0]
-                looking = a.running and not a.done and not seen and cfg["wanted"]
-                fine = a.running or why in ("", "done", "stopped") or why.startswith(("got ", "it already has "))
-                prog.configure(text=f"Appraised {a.done} / {a.count}"
-                               + ("  - looking at your fish..." if looking else "" if a.running
-                                  else f"  - {why or 'finished'}") + (f"   \u00b7   {seen}" if seen else ""),
-                               text_color=C["text"] if fine else C["red"])
-            w.after(300, tick)
+            on = a is not None and a.running
+            if self._appr_on and not on:                 # it ended: show why
+                self._appr_on = False
+                self.root.attributes("-topmost", self.ui["topmost"] and not self.bot.is_running)
+                if not self.bot.is_running and self._appr_ended != "stopped":
+                    self.show("Auto Appraise")
+                    self.root.lift()
+            text = f"\u25A0   Stop   {self.key('stop')}" if on else "\u25B6   Start appraising" + \
+                (f"   {self.key('appraise')}" if self.ui["keys"]["appraise"] else "")
+            put("btn", btn, text=text, fg_color=C["text"] if on else C["accent"],
+                hover_color=blend(C["text"], C["air"], 0.12) if on else C["accent_h"], text_color=C["air"] if on else C["accent_t"])
+            text, bad = "Each try costs C$. Keep the bag open and leave the mouse alone.", False
+            if said[0]:
+                text, bad = said[0], True
+            elif a is not None:
+                seen, why = getattr(a, "last_seen", ""), self._appr_ended
+                looking = on and not a.done and not seen and cfg["wanted"]
+                bad = not (on or why in ("", "done", "stopped") or why.startswith(("got ", "it already has ")))
+                text = f"Appraised {a.done} / {a.count}" + ("  - looking at your fish..." if looking else "" if on
+                                                            else f"  - {why or 'finished'}") + (f"   \u00b7   {seen}" if seen else "")
+            put("lbl", prog, text=text, text_color=C["red"] if bad else C["text"] if a is not None else C["muted"])
+            self.root.after(300, tick)
         btn.configure(command=toggle)
         self.appr_toggle = toggle
-        btn.pack(fill="x", padx=12, pady=(12, 4))
-        ctk.CTkLabel(foot, text=f"Press Start{self._or_key('appraise')}, keep the bag open and leave the mouse alone. "
-                                f"{self.key('stop')} stops it.",
-                     text_color=C["muted"], font=F(11), height=18).pack(anchor="w", padx=12)
-        prog.pack(anchor="w", padx=12, pady=(0, 10))
         tick()
 
     # ----------------------------------------------------------------- a rod profile of the player's own
@@ -2756,6 +3180,7 @@ class App:
             self.root._deactivate_windows_window_header_manipulation = True     # it hides the window for that
             self._title_bar()
         ctk.set_appearance_mode(C["mode"])
+        self.set_icon()
         self.sliders = {}
         self.build()
         if self.unseen:
@@ -2780,9 +3205,15 @@ class App:
         if IS_WIN and find_roblox_client_rect() is None:
             messagebox.showwarning("Roblox not found", "Open Fisch in Roblox first.", parent=self.root)
             return
+        if self.cfg.auto_equip and not self.cfg.equip_rod.strip() and self.cfg.detector_mode == AUTO:
+            self.show("Home")                             # which rod? it can't know
+            self.root.lift()
+            self.equip_ent.focus_set()
+            self.log("Type your rod's name on Home first, or turn Auto-equip off.")
+            return
         self.save()
         self.stop()                    # preview, an old countdown or an old equip
-        for tool in (self.appraiser, self.angler, self.scaler):
+        for tool in (self.appraiser, self.angler, self.scaler, self.charger):
             if tool is not None:
                 tool.stop()
         self.starting = 3
@@ -2906,11 +3337,107 @@ class App:
         self.root.after(800, lambda: threading.Thread(target=work, daemon=True).start())
 
     # ----------------------------------------------------------------- live view
+    def draw_reel(self, tel, running):
+        """The live reel on the water line. Everything is made once and only moved after that."""
+        c, d = self.viz, tel.detection
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 80 or h < 40:
+            return
+        live = tel.state in (BotState.REELING, BotState.PREVIEW) and (d.bar_detected or d.fish_detected)
+        s = ctk.ScalingTracker.get_widget_scaling(self.root)
+        y = round(h * 0.60)
+        R = self._reel
+        if R is None or R["size"] != (w, h):
+            c.delete("all")
+            c.create_rectangle(0, 0, w, y, fill=C["air"], outline="")
+            deep, mid = C["water"], blend(C["water"], C["text"], 0.32)
+            R = self._reel = {"size": (w, h), "key": None, "shown": None,
+                              "line": c.create_line(0, y, w, y, fill=mid, width=max(1, round(2 * s)))}
+            R["glow"] = [c.create_line(0, 0, 0, 0, fill=blend(deep, C["accent"], a), width=3 * s, capstyle="round", tags="live")
+                         for a in (0.36, 0.24, 0.14, 0.08)]
+            R["rip"] = [(c.create_line(0, 0, 0, 0, fill=blend(deep, C["text"], a), width=1.5 * s, tags="live"),
+                         c.create_line(0, 0, 0, 0, fill=blend(deep, C["text"], a), width=1.5 * s, tags="live"))
+                        for a in (0.34, 0.24, 0.16, 0.10)]
+            R["bar"] = c.create_line(0, 0, 0, 0, fill=C["accent"], width=24 * s, capstyle="round", tags="live")
+            R["edge"] = c.create_line(0, 0, 0, 0, fill=deep, width=7 * s, tags=("live", "fish"))
+            R["mark"] = c.create_line(0, 0, 0, 0, fill=C["text"], width=3 * s, tags=("live", "fish"))
+            img = self._fish_photo(int(min(76 * s, y - 40 * s)))
+            R["fish"] = c.create_image(0, 0, image=img, anchor="s", tags=("live", "fish")) if img is not None else None
+            R["text"] = c.create_text(w // 2, y + (h - y) * 0.48, fill=C["muted"], font=(F(13).cget("family"), -round(15 * s)))
+        msg = "Your bar and the fish show up here while reeling" if not running else \
+            "" if live else "Looking for a reel..." if tel.state == BotState.PREVIEW else "Waiting for the next fish"
+        if R["shown"] != (live, msg):
+            R["shown"] = (live, msg)
+            c.itemconfigure("live", state="normal" if live else "hidden")
+            c.itemconfigure(R["text"], text=msg)
+        prog = getattr(tel, "progress", None) if live else None
+        self._show_progress(prog)
+        if not live:
+            self.show_val("vizinfo", self.viz_info, text="")
+            return
+        key = (d.bar_left, d.bar_right, d.fish_x, tel.holding_mouse)
+        if key == R["key"]:
+            return
+        R["key"] = key
+        pad = 40 * s
+        X = lambda u: pad + max(0.0, min(1.0, u)) * (w - 2 * pad)
+        if d.bar_left is not None and d.bar_right is not None:
+            a, b = X(d.bar_left) + 12 * s, X(d.bar_right) - 12 * s
+            b = max(a + 1, b)
+            c.coords(R["bar"], a, y, b, y)
+            c.itemconfigure(R["bar"], fill=C["accent"] if tel.holding_mouse else blend(C["accent"], C["water"], 0.22))
+            low = getattr(self.cfg, "low_perf", False)
+            for k, g in enumerate(R["glow"]):
+                i = (0, 10, 24, 42)[k] * s
+                c.coords(g, *((-9, -9, -9, -9) if low or b - a < 2 * i + 4 else (a + i, y + (21 + 8 * k) * s, b - i, y + (21 + 8 * k) * s)))
+            for k, (g, q) in enumerate(R["rip"]):
+                wd, dy = (60, 104, 158, 220)[k] * s, y + (16, 25, 36, 49)[k] * s
+                c.coords(g, *((-9, -9, -9, -9) if low else (a - wd * .9, dy, a - wd * .35, dy)))
+                c.coords(q, *((-9, -9, -9, -9) if low else (b + wd * .35, dy, b + wd * .9, dy)))
+        if d.fish_x is not None:
+            f = X(d.fish_x)
+            c.coords(R["edge"], f, y - 26 * s, f, y + 13 * s)
+            c.coords(R["mark"], f, y - 32 * s, f, y + 13 * s)
+            if R["fish"] is not None:
+                c.coords(R["fish"], f, y - 34 * s)
+        if d.fish_x is not None and d.bar_left is not None and d.bar_right is not None:
+            on = d.bar_left <= d.fish_x <= d.bar_right
+            self.show_val("vizinfo", self.viz_info, text=("On the fish" if on else "Chasing it") + (", holding" if tel.holding_mouse else ""))
+
+    def _fish_photo(self, size):
+        """The theme's picture for the live reel."""
+        if size < 16:
+            return None
+        k = ("reelfish", C["theme_name"], size, CUSTOM_ART.get(C["theme_name"]))
+        cache = self.__dict__.setdefault("_sprites", {})
+        if k not in cache:
+            cache[k] = None
+            try:
+                from PIL import Image, ImageTk
+                custom = CUSTOM_ART.get(C["theme_name"])
+                f = custom if custom and Path(custom).exists() else next(d / "fish_mask.png" for d in ASSET_DIRS if (d / "fish_mask.png").exists())
+                im = Image.open(f).convert("RGBA")
+                if f is not custom:
+                    im = im.crop(im.getchannel("A").getbbox())
+                    solid = Image.new("RGBA", im.size, _rgb(C["text"]) + (255,))
+                    solid.putalpha(im.getchannel("A"))
+                    im = solid
+                im.thumbnail((size, size), Image.LANCZOS)
+                cache[k] = ImageTk.PhotoImage(im)
+            except Exception:
+                pass
+        return cache[k]
+
     def draw_viz(self, tel, running):
+        if not C["flavor"].get("skin"):
+            return self.draw_reel(tel, running)
+        if C["flavor"]["skin"] == "vapor":
+            return self.draw_vapor(tel, running)
         c = self.viz
         w = max(80, c.winfo_width())
         d = tel.detection
         live = tel.state in (BotState.REELING, BotState.PREVIEW) and (d.bar_detected or d.fish_detected)
+        self._show_progress(getattr(tel, "progress", None) if live else None)
         if C["flavor"].get("skin") or C["flavor"].get("crt"):
             if C["flavor"].get("skin") == "night" and not running:       # only static: half the rate
                 self._viz_skip = not getattr(self, "_viz_skip", False)
@@ -2923,8 +3450,8 @@ class App:
                 return
             self._viz_key = key
         c.delete("all")
-        h = int(c.cget("height"))
-        pad = 16
+        h = max(150, c.winfo_height())
+        pad = 40
         y0, y1 = 40, 72
         r = 8
         crt = C["flavor"].get("crt")
@@ -2938,6 +3465,10 @@ class App:
             self._furry_feed(c, w, h, running, tel)
             y0, y1 = h - 84, h - 56
             r = 14
+        elif skin == "blocks":
+            y0, y1 = h - 58, h - 30
+            self._block_feed(c, w, h, live, d, pad, y0)
+            r = 0
         elif skin == "rpg":
             self._rpg_feed(c, w, h, running, tel)
             y0, y1 = h - 86, h - 64
@@ -2948,6 +3479,8 @@ class App:
         elif skin == "furry":
             self._rrect(c, pad, y0, w - pad, y1, r, "#ffffff")
             self._rrect(c, pad + 3, y0 + 3, w - pad - 3, y1 - 3, r - 3, "#fde3f1")
+        elif skin == "blocks":
+            c.create_rectangle(pad, y0, w - pad, y1, fill="#1a1528", outline="#0f0c18", width=4)
         elif skin == "rpg":
             c.create_rectangle(pad, y0, w - pad, y1, fill="#c4dc8c", outline="#0f380f", width=3)
         else:
@@ -2956,7 +3489,7 @@ class App:
         if not live:
             msg = ("waiting for the minigame..." if running
                    else "the minigame appears here while reeling or in Preview")
-            col = {"night": "#d0d4d0", "furry": "#8a4a7e", "rpg": "#0f380f"}.get(skin, C["muted"])
+            col = {"night": "#d0d4d0", "furry": "#8a4a7e", "rpg": "#0f380f", "blocks": "#d9cbe0"}.get(skin, C["muted"])
             c.create_text(w // 2, (y0 + y1) // 2, text=msg, fill=col, font=(C["font"], 10, "bold"))
             self.show_val("vizinfo", self.viz_info, text="")
             return
@@ -2969,6 +3502,12 @@ class App:
             if skin == "rpg":
                 c.create_rectangle(X(d.bar_left), y0 - 4, X(d.bar_right), y1 + 4,
                                    fill="#306230" if held else "#8bac0f", outline="#0f380f", width=3)
+            elif skin == "blocks":
+                a, b = X(d.bar_left), X(d.bar_right)
+                for q in ((a, y0 - 4, b, y1 + 4, "#6b4a10"), (a + 3, y0 - 1, b - 3, y1 + 1, "#f0b429" if held else "#c8932a"),
+                          (a + 3, y0 - 1, b - 3, y0 + 4, "#ffdf87" if held else "#e0b050"), (a + 3, y1 - 4, b - 3, y1 + 1, "#a8761a")):
+                    if q[2] > q[0]:
+                        c.create_rectangle(*q[:4], fill=q[4], outline="")
             elif skin == "furry":
                 self._rrect(c, X(d.bar_left), y0 - 5, X(d.bar_right), y1 + 5, 14,
                             "#7af5c8" if held else "#ff8fc8")
@@ -2977,7 +3516,11 @@ class App:
                             C["green"] if held else C["text"])
         if d.fish_x is not None:
             fx = X(d.fish_x)
-            if skin == "furry":
+            if skin == "blocks":
+                spr = self._sprite("rpg", "block_fish.png", 48)
+                if spr is not None:
+                    c.create_image(fx, (y0 + y1) / 2, image=spr)
+            elif skin == "furry":
                 self._heart(c, fx, (y0 + y1) / 2 - 2, 11, "#e83e8c")
             elif skin == "rpg":
                 spr = self._sprite("rpg", "rpg_fish0.png", 40)
@@ -2987,158 +3530,17 @@ class App:
                     c.create_rectangle(fx - 4, y0 - 12, fx + 4, y1 + 12, fill="#0f380f", outline="")
             else:
                 self._rrect(c, fx - 4, y0 - 16, fx + 4, y1 + 16, 4, C["accent"])
-        prog = getattr(tel, "progress", None)
-        if skin == "rpg":
-            prog_draw = None              # shown as the fish's HP instead
-        else:
-            prog_draw = prog
-        if prog_draw is not None:
-            py = y1 + 26
-            self._rrect(c, pad, py, w - pad, py + 7, 3, C["track"])
-            if prog > 0.01:
-                self._rrect(c, pad, py, pad + span * min(1.0, prog), py + 7, 3,
-                            "#ff6fae" if skin == "furry" else C["amber"])
         if d.fish_x is not None and d.bar_left is not None:
             inside = d.bar_left <= d.fish_x <= d.bar_right
-            txt = ("ON FISH" if inside else "chasing") + ("   HOLD" if held else "   release")
-            if prog is not None:
-                txt += f"   {int(prog * 100)}%"
-            self.show_val("vizinfo", self.viz_info, text=txt)
+            self.show_val("vizinfo", self.viz_info, text=("On the fish" if inside else "Chasing it") + (", holding" if held else ""))
 
-    # ----------------------------------------------------------------- night shift: wall panel
-    def build_wall_panel(self, page):
-        self.panel = tk.Canvas(page, height=104, bg=C["bg"], highlightthickness=0)
-        self.panel.pack(fill="x", pady=(10, 2))
-        self._panel_key = None
-        self._panel_hits = {}
-        self.panel.bind("<Configure>", lambda e: self._draw_panel(force=True))
-        self.panel.bind("<Button-1>", self._panel_click)
-        self.panel.bind("<Motion>", self._panel_motion)
-        self.panel.bind("<Leave>", lambda e: setattr(self, "_panel_hover", None))
-
-    def _panel_at(self, x, y):
-        for name, (x0, y0, x1, y1) in self._panel_hits.items():
-            if x0 <= x <= x1 and y0 <= y <= y1:
-                return name
-        return None
-
-    def _panel_click(self, ev):
-        name = self._panel_at(ev.x, ev.y)
-        acts = {"door": self.toggle, "light": self.toggle_preview,
-                "log": lambda: self.show("Log"), "tune": lambda: self.show("Tuning")}
-        if name in acts:
-            acts[name]()
-
-    def _panel_motion(self, ev):
-        self._panel_hover = self._panel_at(ev.x, ev.y)
-
-    def _panel_furry(self, c, w, h, door_on, light_on, phase):
-        self._panel_hits = {}
-        hov = getattr(self, "_panel_hover", None)
-
-        def paw(name, x0, x1, pad_col, label, sub):
-            up = 3 if hov == name else 0
-            self._rrect(c, x0 + 3, 6, x1 + 3, h - 2, 26, blend(C["bg"], "#000000", 0.25))
-            self._rrect(c, x0, 3 - up, x1, h - 5 - up, 26, C["card"])
-            cx, cy = x0 + 58, h // 2 + 6 - up
-            toe = blend(pad_col, "#ffffff", 0.15)
-            for dx, dy, rr in ((-26, -22, 10), (-9, -32, 11), (9, -32, 11), (26, -22, 10)):
-                c.create_oval(cx + dx - rr, cy + dy - rr, cx + dx + rr, cy + dy + rr, fill=toe, outline="")
-            c.create_oval(cx - 26, cy - 12, cx + 26, cy + 26, fill=pad_col, outline="")
-            c.create_oval(cx - 14, cy - 6, cx - 2, cy + 4, fill=blend(pad_col, "#ffffff", 0.5), outline="")
-            c.create_text(x0 + 104, h // 2 - 10 - up, anchor="w", text=label, fill=C["accent"],
-                          font=(C["font"], 22, "bold"))
-            c.create_text(x0 + 104, h // 2 + 16 - up, anchor="w", text=sub, fill=C["muted"],
-                          font=(C["font"], 11, "bold"))
-            self._panel_hits[name] = (x0, 0, x1, h)
-
-        split = int(w * 0.6)
-        paw("door", 0, split - 8, "#7af5c8" if door_on else "#ff79c6",
-            "STOP  >w<" if door_on else "START  :3", f"{self.key('stop')} to stop" if door_on else f"{self.key('run')}  \u00b7  boop to fish")
-        paw("light", split + 8, w - 4, "#fff1a8" if light_on else "#c9a8ff", "PEEK",
-            "preview on" if light_on else "preview  \u00b7  no clicks")
-        # sparkle that walks around the start paw while running
-        if door_on:
-            a = phase / 12 * 2 * math.pi
-            sx, sy = 58 + 46 * math.cos(a), h // 2 + 2 + 40 * math.sin(a)
-            self._heart(c, sx, sy, 6, "#ffffff")
-
-    def _panel_rpg(self, c, w, h, door_on, light_on, phase):
-        self._panel_hits = {}
-        ink, paper = "#0f380f", "#c4dc8c"
-        hov = getattr(self, "_panel_hover", None) or "door"
-        c.create_rectangle(4, 4, w - 4, h - 4, fill=paper, outline=ink, width=4)
-        c.create_rectangle(10, 10, w - 10, h - 10, outline=ink, width=1)
-        items = (("door", "STOP" if door_on else "START"), ("light", "PREVIEW" + (" \u2713" if light_on else "")),
-                 ("log", "LOG"), ("tune", "TUNING"))
-        cw = (w - 40) / 2
-        for i, (name, label) in enumerate(items):
-            col, row = i % 2, i // 2
-            x = 30 + col * cw
-            y = 30 + row * 40
-            if name == hov and phase == 0:
-                c.create_polygon(x, y - 8, x, y + 8, x + 11, y, fill=ink, outline="")
-            c.create_text(x + 22, y, anchor="w", text=label, fill=ink, font=("Consolas", 18, "bold"))
-            self._panel_hits[name] = (x - 6, y - 18, x + cw - 20, y + 18)
-
-    def _draw_panel(self, force=False):
-        c = getattr(self, "panel", None)
-        if c is None:
-            return
-        running = self.bot.is_running if hasattr(self, "bot") else False
-        active = running or getattr(self, "starting", False)
-        door_on = active and not getattr(self, "preview", False)
-        light_on = bool(getattr(self, "preview", False) and running)
-        skin = C["flavor"].get("skin", "night")
-        phase = int(time.time() * 2.5) % 2 if skin == "rpg" else (int(time.time() * 6) % 12 if skin == "furry" else 0)
-        if self.cfg.low_perf:
-            phase = 0
-        key = (door_on, light_on, c.winfo_width(), phase, getattr(self, "_panel_hover", None))
-        if key == self._panel_key and not force:
-            return
-        self._panel_key = key
-        c.delete("all")
-        w = max(300, c.winfo_width())
-        h = int(c.cget("height"))
-        if skin == "furry":
-            return self._panel_furry(c, w, h, door_on, light_on, phase)
-        if skin == "rpg":
-            return self._panel_rpg(c, w, h, door_on, light_on, phase)
-        metal, edge, dark = "#3b3f44", "#6c7178", "#17191b"
-
-        def plate(x0, x1):
-            c.create_rectangle(x0 + 4, 6, x1 + 4, h - 2, fill="#000000", outline="")
-            c.create_rectangle(x0, 2, x1, h - 6, fill=metal, outline=edge, width=2)
-            c.create_rectangle(x0 + 6, 8, x1 - 6, h - 12, outline=dark, width=1)
-            for (rx, ry) in ((x0 + 12, 14), (x1 - 12, 14), (x0 + 12, h - 18), (x1 - 12, h - 18)):
-                c.create_oval(rx - 4, ry - 4, rx + 4, ry + 4, fill="#8a9097", outline=dark)
-
-        def button(name, cx, cy, r, face, glow, label, sub):
-            if glow:
-                for k, a in ((16, 0.15), (10, 0.3)):
-                    c.create_oval(cx - r - k, cy - r - k, cx + r + k, cy + r + k,
-                                  fill=blend(metal, face, a), outline="")
-            c.create_oval(cx - r - 6, cy - r - 6, cx + r + 6, cy + r + 6, fill=dark, outline=edge, width=2)
-            c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=face, outline=blend(face, "#000000", 0.45), width=3)
-            c.create_oval(cx - r * 0.55, cy - r * 0.7, cx + r * 0.1, cy - r * 0.25,
-                          fill=blend(face, "#ffffff", 0.45), outline="")
-            c.create_text(cx + r + 22, cy - 10, text=label, anchor="w", fill="#e9ecef",
-                          font=("Bahnschrift Condensed", 22, "bold"))
-            c.create_text(cx + r + 22, cy + 16, text=sub, anchor="w", fill="#aab0b6",
-                          font=("Consolas", 10, "bold"))
-            self._panel_hits[name] = (cx - r - 8, cy - r - 8, cx + r + 170, cy + r + 8)
-
-        self._panel_hits = {}
-        split = int(w * 0.62)
-        plate(0, split - 8)
-        plate(split + 8, w - 4)
-        cy = (h - 4) // 2
-        door_face = "#2fbf4a" if door_on else "#d7261e"
-        button("door", 62, cy, 34, door_face, door_on, "STOP" if door_on else "START",
-               f"DOOR  \u00b7  {self.key('stop')} to stop" if door_on else f"DOOR  \u00b7  {self.key('run')}")
-        light_face = "#fff6c8" if light_on else "#9aa0a6"
-        button("light", split + 62, cy, 30, light_face, light_on, "LIGHT",
-               "PREVIEW ON" if light_on else "PREVIEW  \u00b7  no clicks")
+    def _show_progress(self, prog):
+        v = min(1.0, max(0.0, prog or 0.0))
+        if abs(v - self._prog_v) >= 0.004 or (v == 0) != (self._prog_v == 0):
+            self._prog_v = v
+            self.prog.configure(progress_color=C["text"] if v else C["card2"])      # empty: no dot at the start
+            self.prog.set(v)
+        self.show_val("proglbl", self.prog_lbl, text=f"{int(v * 100)}%" if prog is not None else "")
 
     def _feed_photo(self, w, h):
         """Background picture for the camera feed: cover-fit, dimmed, with scanlines baked in."""
@@ -3165,7 +3567,7 @@ class App:
             l, t = (src.width - w) // 2, (src.height - h) // 2
             img = src.crop((l, t, l + w, t + h))
             if C["flavor"].get("skin") == "night":
-                img = ImageEnhance.Brightness(img).enhance(0.62)
+                img = ImageEnhance.Brightness(img).enhance(0.85)
                 lines = Image.new("L", (w, h), 255)
                 px = lines.load()
                 for y in range(0, h, 3):
@@ -3231,6 +3633,221 @@ class App:
         c.create_oval(x, y - r * 0.6, x + r, y + r * 0.3, fill=col, outline="")
         c.create_polygon(x - r * 0.98, y - 0.05 * r, x + r * 0.98, y - 0.05 * r, x, y + r * 1.05,
                          fill=col, outline="")
+
+    def _block_feed(self, c, w, h, live, d, pad, y0):
+        photo = self._feed_photo(w, h)
+        if photo is not None:
+            c.create_image(0, 0, image=photo, anchor="nw")
+        t = 0.0 if self.cfg.low_perf else time.time()
+        deck = y0 - 34                                   # top of the dock
+        for x in (28, 120, 198):
+            c.create_rectangle(x, deck + 10, x + 12, y0 - 6, fill="#3b2433", outline="")
+        c.create_rectangle(0, deck, 220, deck + 14, fill="#6e4438", outline="")
+        c.create_rectangle(0, deck, 220, deck + 4, fill="#94604a", outline="")
+        for x in range(44, 220, 44):
+            c.create_rectangle(x, deck, x + 2, deck + 14, fill="#4d2f30", outline="")
+        size = max(60, min(220, deck - 14))
+        pic = CUSTOM_ART.get(C["theme_name"])            # the player's own picture takes Gloam's place
+        own = bool(pic and Path(pic).exists())
+        fx = pad + max(0.0, min(1.0, d.fish_x)) * (w - 2 * pad) if live and d.fish_x is not None else w * 0.62
+        fy = y0 - 40 + (0 if live else 2 * math.sin(t * 2.2))
+        if own:
+            spr = self._sprite("guy", pic, size)
+            if spr is None:
+                return
+            gw, gh = spr.width(), spr.height()
+            hx, hy = 70 + gw * 0.93, deck + 6 - gh * 0.45     # his hand, the tip of the rod
+            tx, ty = hx + gh * 0.62, hy - gh * 0.42 + (gh * 0.10 if live else 0) + (5 * math.sin(t * 9) if live else 0)
+            c.create_image(70, deck + 6, image=spr, anchor="sw")
+            for col, wd in (("#2a1a22", 6), ("#a56be0", 3)):
+                c.create_line(hx - 10, hy + 10, hx + (tx - hx) * 0.55, hy + (ty - hy) * 0.7, tx, ty, fill=col, width=wd)
+        else:
+            spr = self._sprite("guy", "block_man_pull.png" if live and int(t * 5) % 3 else "block_man_idle.png", int(size * 1.459))
+            if spr is None:
+                return
+            gw, gh = spr.width(), spr.height()
+            up = 0 if live else round(1.5 + 1.5 * math.sin(t * 1.6))
+            tx, ty = (0.984, 0.617) if live and int(t * 5) % 3 else (0.984, 0.435)
+            tx, ty = 26 + gw * tx, deck + 8 - up - gh * (1 - ty)
+            c.create_image(26, deck + 8 - up, image=spr, anchor="sw")
+            for k in range(0 if self.cfg.low_perf else 9):               # fireflies
+                a = t * (0.35 + 0.07 * (k % 3)) + k * 2.1
+                x, y = 40 + (k * 53) % 330 + 16 * math.sin(a), deck - 20 - (k * 37) % 150 + 10 * math.cos(a * 1.3)
+                s = 2 + (k % 2)
+                c.create_rectangle(x, y, x + s, y + s, fill="#ffe08a" if math.sin(a * 3) > -0.3 else "#a8763c", outline="")
+        fx = max(fx, tx + 8)
+        c.create_line(tx, ty, (tx + fx) / 2, (ty + fy) / 2 + (4 if live else 26), fx, fy, fill="#f6ecdf", smooth=True)
+        c.create_rectangle(fx - 4, fy - 6, fx + 4, fy, fill="#ff6a55", outline="")
+        c.create_rectangle(fx - 4, fy, fx + 4, fy + 4, fill="#f6ecdf", outline="")
+        for k in (1, 2):
+            c.create_rectangle(fx - 12 * k - 6, fy + 5 + 4 * k, fx + 12 * k + 6, fy + 7 + 4 * k, fill="#d99a98", outline="") if live or k == 1 else None
+
+    def draw_vapor(self, tel, running):
+        """Sunset over a neon grid. The picture is made once per size, the moving parts are only moved."""
+        c, d = self.viz, tel.detection
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 120 or h < 80:
+            return
+        live = tel.state in (BotState.REELING, BotState.PREVIEW) and (d.bar_detected or d.fish_detected)
+        low = bool(self.cfg.low_perf)
+        self._show_progress(getattr(tel, "progress", None) if live else None)
+        s = ctk.ScalingTracker.get_widget_scaling(self.root)
+        hy, y = round(h * 0.56), round(h * 0.80)
+        pic = CUSTOM_ART.get(C["theme_name"])
+        R = self._reel
+        if R is None or R["size"] != (w, h, pic) or "grid" not in R:
+            c.delete("all")
+            own = (self.ui.get("custom_bg") or {}).get(self.ui["theme"])
+            photo = self._feed_photo(w, h) if own else self._vapor_photo(w, h, hy)
+            if photo is not None:
+                c.create_image(0, 0, image=photo, anchor="nw")
+            R = self._reel = {"size": (w, h, pic), "shown": None, "t": None}
+            R["stars"] = [c.create_oval(x, q, x + 2 * s, q + 2 * s, fill="#ffe6fb", outline="") for x, q in
+                          ((w * (0.03 + 0.055 * k + (0.32 if k > 5 else 0)), hy * (0.06 + (k * 0.23) % 0.42)) for k in range(12))]
+            R["grid"] = [c.create_line(0, -9, w, -9, fill="#ff5fc8") for _ in range(7)]
+            R["glint"] = [c.create_line(-9, -9, -9, -9, fill="#ffd0a8", width=2 * s) for _ in range(4)]
+            R["track"] = c.create_line(30 * s, y, w - 30 * s, y, fill="#12062a", width=26 * s, capstyle="round")
+            R["glow"] = c.create_line(0, 0, 0, 0, fill="#8a2f8f", width=30 * s, capstyle="round", tags="live")
+            R["bar"] = c.create_line(0, 0, 0, 0, fill="#ff6fd0", width=20 * s, capstyle="round", tags="live")
+            R["shine"] = c.create_line(0, 0, 0, 0, fill="#ffc4ee", width=3 * s, capstyle="round", tags="live")
+            R["mark"] = c.create_line(0, 0, 0, 0, fill="#5ef0f8", width=3 * s, tags="live")
+            f = pic if pic and Path(pic).exists() else "vapor_fish.png"
+            spr = self._sprite("vapor", f, int(min(92 * s, h * 0.30)))
+            R["fish"] = c.create_image(-999, -999, image=spr) if spr is not None else None
+            R["text"] = c.create_text(w // 2, y, fill="#e3c8ff", font=(F(12).cget("family"), -round(13 * s), "bold"))
+        msg = "" if live else "Waiting for the next fish" if running else "Your bar and the fish show up here while reeling"
+        if R["shown"] != (live, msg):
+            R["shown"] = (live, msg)
+            c.itemconfigure("live", state="normal" if live else "hidden")
+            c.itemconfigure(R["text"], text=msg)
+        t = 0.0 if low else time.time() % 3600
+        if t != R["t"]:                                  # everything that moves by itself
+            R["t"] = t
+            for k, g in enumerate(R["grid"]):
+                z = ((k + t * 0.45) % 7) / 7
+                q = hy + (h - hy) * z ** 2.3
+                c.coords(g, 0, q, w, q)
+                c.itemconfigure(g, fill=blend("#3b1466", "#ff5fc8", 0.15 + 0.75 * z), width=1 if z < 0.6 else 2)
+            for k, g in enumerate(R["glint"]):           # the sun on the water
+                q, half = hy + (5 + 8 * k) * s, (54 - 11 * k) * s * (0.8 + 0.2 * math.sin(t * 2 + k * 1.7))
+                c.coords(g, w / 2 - half, q, w / 2 + half, q)
+            for k, g in enumerate(R["stars"]):
+                c.itemconfigure(g, fill=blend("#5b2a86", "#ffe6fb", 0.5 + 0.5 * math.sin(t * 1.4 + k * 2.3)))
+        if R["fish"] is not None and not live:
+            u = (t % 8) / 2.6                            # every 8 s it jumps over the sun
+            if low:
+                c.coords(R["fish"], w * 0.72, hy - 4 * s)
+            elif u < 1:
+                c.coords(R["fish"], w * (0.68 - 0.36 * u), hy + h * 0.10 - h * 1.36 * u * (1 - u))
+            else:
+                c.coords(R["fish"], -999, -999)
+        if not live:
+            self.show_val("vizinfo", self.viz_info, text="")
+            return
+        pad = 30 * s
+        X = lambda v: pad + max(0.0, min(1.0, v)) * (w - 2 * pad)
+        if d.bar_left is not None and d.bar_right is not None:
+            a = X(d.bar_left) + 10 * s
+            b = max(a + 1, X(d.bar_right) - 10 * s)
+            for k in ("glow", "bar"):
+                c.coords(R[k], a, y, b, y)
+            c.coords(R["shine"], a, y - 6 * s, b, y - 6 * s)
+            c.itemconfigure(R["bar"], fill="#ff6fd0" if tel.holding_mouse else "#a86bf0")
+            c.itemconfigure(R["glow"], fill="#8a2f8f" if tel.holding_mouse else "#4c2a86")
+        if d.fish_x is not None:
+            f = X(d.fish_x)
+            c.coords(R["mark"], f, y - 20 * s, f, y + 15 * s)
+            if R["fish"] is not None:
+                c.coords(R["fish"], f, y - h * 0.22 + (0 if low else 3 * s * math.sin(t * 5)))
+        if d.fish_x is not None and d.bar_left is not None and d.bar_right is not None:
+            on = d.bar_left <= d.fish_x <= d.bar_right
+            self.show_val("vizinfo", self.viz_info, text=("On the fish" if on else "Chasing it") + (", holding" if tel.holding_mouse else ""))
+
+    def _vapor_photo(self, w, h, hy):
+        """Sky, striped sun, hills, palms and the grid's still lines, drawn for exactly this size."""
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+            mix = lambda a, b, t: tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+            sky = [(28, 12, 66), (74, 24, 118), (168, 44, 146), (248, 104, 150), (255, 176, 132)]
+            col = Image.new("RGB", (1, h))
+            for y in range(h):
+                if y < hy:
+                    q = y / hy * (len(sky) - 1)
+                    i = min(int(q), len(sky) - 2)
+                    col.putpixel((0, y), mix(sky[i], sky[i + 1], q - i))
+                else:
+                    col.putpixel((0, y), mix((66, 22, 104), (20, 8, 44), min(1, (y - hy) / (h - hy) * 1.5)))
+            im = col.resize((w, h))
+            n = 2                                         # drawn twice as large: smooth edges
+            r = int(hy * 0.43)
+            sun = Image.new("RGB", (1, 2 * r))
+            for y in range(2 * r):
+                sun.putpixel((0, y), mix((255, 232, 120), (255, 70, 160), y / (2 * r)))
+            m = Image.new("L", (2 * r * n, 2 * r * n), 0)
+            q = ImageDraw.Draw(m)
+            q.ellipse((0, 0, 2 * r * n - 1, 2 * r * n - 1), fill=255)
+            for k in range(5):                            # the gaps get wider further down
+                y = r * n * (1.02 + 0.19 * k)
+                q.rectangle((0, y, 2 * r * n, y + r * n * (0.025 + 0.018 * k)), fill=0)
+            im.paste(sun.resize((2 * r, 2 * r)), (w // 2 - r, hy - int(r * 1.72)), m.resize((2 * r, 2 * r), Image.LANCZOS))
+            over = Image.new("RGBA", (w * n, h * n), (0, 0, 0, 0))
+            o = ImageDraw.Draw(over)
+            step = w * n / 26                             # low hills, left and right of the sun
+            tops = [0.10, 0.17, 0.12, 0.24, 0.15, 0.20, 0.09, 0.13, 0.05, 0.02]
+            for side in (0, 1):
+                pts = [((w * n - k * step) if side else k * step, (hy - hy * v) * n) for k, v in enumerate(tops)]
+                o.polygon(pts + [(pts[-1][0], hy * n), (pts[0][0], hy * n)], fill=(58, 18, 98, 255))
+                o.line(pts, fill=(94, 240, 248, 150), width=n)
+            for x in range(-14, 15):                      # lines to the vanishing point
+                o.line((w * n / 2 + x * w * n * 0.018, hy * n, w * n / 2 + x * w * n * 0.13, h * n), fill=(196, 64, 190, 120), width=n)
+            o.line((0, hy * n, w * n, hy * n), fill=(255, 150, 220, 255), width=n)
+            for px, size, lean in ((0.055, 0.50, 1), (0.125, 0.36, 1), (0.945, 0.54, -1), (0.875, 0.34, -1)):
+                x0, y0, tall, dark = w * n * px, hy * n + h * n * 0.05, h * n * size, (22, 6, 44, 255)
+                trunk = [(x0 + lean * tall * 0.16 * (k / 12) ** 2, y0 - tall * k / 12) for k in range(13)]
+                o.line(trunk, fill=dark, width=max(2, int(tall * 0.035)))
+                tx, ty = trunk[-1]
+                for k, turn in enumerate((-172, -148, -118, -90, -62, -32, -8)):      # leaves that hang over
+                    a, long = math.radians(turn), tall * (0.34 if k % 2 else 0.30)
+                    leaf = [(tx + long * u * math.cos(a), ty + long * u * math.sin(a) + long * 0.75 * u * u) for u in (j / 8 for j in range(9))]
+                    low_ = [(p[0], p[1] + tall * 0.055 * math.sin(math.pi * j / 8)) for j, p in enumerate(leaf)]
+                    o.polygon(leaf + low_[::-1], fill=dark)
+            over = over.resize((w, h), Image.LANCZOS)
+            im.paste(over, (0, 0), over)
+            self._feed_size, self._feed_img = None, ImageTk.PhotoImage(im)
+            return self._feed_img
+        except Exception:
+            return None
+
+    # ----------------------------------------------------------------- sounds
+    def sound(self, kind):
+        if self.ui.get("sounds", True):
+            if self._player is None:
+                from autofisch.sounds import Player
+                self._player = Player()
+            self._player.play(kind, C["flavor"].get("skin") == "vapor", self.ui.get("sound_vol", 25) / 100)
+
+    def _click_sound(self, e):
+        """Something of this window was clicked: which sound fits? Text, sliders and boxes to type in stay silent."""
+        try:
+            self._sound_for(e.widget)
+        except tk.TclError:                              # the click closed it
+            pass
+
+    def _sound_for(self, w):
+        for _ in range(5):
+            if w is None or isinstance(w, (str, ctk.CTkEntry, ctk.CTkSlider, ctk.CTkTextbox, tk.Tk, tk.Toplevel)):
+                return
+            if isinstance(w, ctk.CTkSwitch):
+                return self.sound("on" if w.get() else "off")
+            if isinstance(w, ctk.CTkButton):
+                if w.cget("state") == "disabled":
+                    return
+                if w is self.main_btn:
+                    return self.sound("stop" if self.starting or self._equip_pending or (self.bot.is_running and not self.preview) else "start")
+                return self.sound("page" if w in self.nav.values() else "tap")
+            if isinstance(w, (Select, Checks)):
+                return self.sound("tap")
+            w = getattr(w, "master", None)
 
     def _rpg_feed(self, c, w, h, running, tel):
         photo = self._feed_photo(w, h)
@@ -3314,18 +3931,18 @@ class App:
             k = int((now - t) // 60)
             if 0 <= k < 20:
                 bins[19 - k] += 1
-        key = (tuple(bins), C["accent"])
+        key = (tuple(bins), C["accent"], self.spark.winfo_width())
         if key == self._spark_key:
             return
         self._spark_key = key
         c = self.spark
         c.delete("all")
-        w, h = int(c.cget("width")), int(c.cget("height"))
+        w, h = c.winfo_width(), c.winfo_height()
         top = max(1, max(bins))
         bw = w / 20.0
         for i, v in enumerate(bins):
             bh = 2 + (h - 4) * v / top if v else 2
-            col = C["accent"] if v else C["card2"]
+            col = C["accent"] if v and i > 18 else C["muted"] if v else C["card2"]
             c.create_rectangle(i * bw + 1, h - bh, (i + 1) * bw - 1, h, fill=col, outline="")
 
     @staticmethod
@@ -3333,6 +3950,9 @@ class App:
         c.create_polygon(rrect_points(x0, y0, x1, y1, r), smooth=True, fill=fill, outline="")
 
     def tick(self):
+        if self.updater.poll():                       # the new version takes over
+            self.close()
+            return
         try:
             if self._key_wait is not None and (self.page != "Keybinds" or time.time() - self._key_t > 8):
                 self._key_done()                  # never leave the stop key switched off
@@ -3346,6 +3966,12 @@ class App:
         hidden = False
         try:
             hidden = self.root.state() == "iconic"
+            if hidden or float(self.root.attributes("-alpha")) > 0.1:
+                self._unseen_since = None
+            elif self._unseen_since is None:
+                self._unseen_since = time.monotonic()
+            elif time.monotonic() - self._unseen_since > 4:      # never stay see-through, whatever happened
+                self.root.attributes("-alpha", 1.0)
         except Exception:
             pass
         if not self.rebuilding:          # minimised too: the webhook triggers live in here
@@ -3362,8 +3988,16 @@ class App:
         name = STATE_TEXT.get(st, str(st))
         col = {BotState.REELING: C["green"], BotState.WAITING: C["amber"], BotState.CASTING: C["accent"],
                BotState.RECAST_DELAY: C["green"], BotState.PREVIEW: C["accent"]}.get(st, C["muted"])
-        self.show_val("pill", self.pill, text=("\u25CF  " if running else "") + name.upper(), text_color=col,
-                      fg_color=blend(C["card2"], col, 0.18) if running else C["card2"])
+        head = {BotState.CASTING: "Casting", BotState.WAITING: "Waiting for a bite", BotState.REELING: "Reeling in a fish",
+                BotState.RECAST_DELAY: "Caught one" if tel.message.startswith("Caught") else "Casting again",
+                BotState.PREVIEW: "Preview"}.get(st, name) if running else \
+            "Starting" if self.starting else "Getting your rod" if self._equip_pending else "Ready to fish"
+        self.show_val("pill", self.pill, text=head)
+        self._mark_equip()
+        self._show_update()
+        self._charge_tick()
+        if self.page == "Totems":
+            self._totem_tick()
         fl = C["flavor"]
         if self.starting:
             pass
@@ -3371,13 +4005,13 @@ class App:
             self.show_val("status", self.status, text=f"Equipping {self.cfg.equip_rod}...  {self.key('stop')} = stop",
                           text_color=C["amber"])
         elif not running:
-            self.show_val("status", self.status, text=f"Ready.  Equip your rod and press {self.key('run')}.",
+            self.show_val("status", self.status, text=self._ready_text(),
                           text_color=C["muted"])
         else:
             msg = {BotState.CASTING: "Casting...",
                    BotState.WAITING: "Waiting for a bite (shaking)...",
-                   BotState.REELING: fl.get("reeling", "Reeling!"),
-                   BotState.RECAST_DELAY: fl.get("caught", "Caught one! Recasting...")
+                   BotState.REELING: fl.get("reeling", f"Leave the mouse alone. {self.key('stop')} stops everything."),
+                   BotState.RECAST_DELAY: fl.get("caught", "Casting again...")
                    if tel.message.startswith("Caught") else tel.message or "Recasting...",
                    BotState.PREVIEW: "Preview - no clicks."}.get(st, name)
             if not tel.roblox_found:
@@ -3415,7 +4049,6 @@ class App:
         self.show_val("s_l", self.stat["lost"], text=str(lost))
         self.show_val("s_t", self.stat["runtime"], text=f"{hh}:{mm:02d}:{ss:02d}")
         self.show_val("s_r", self.stat["rate"], text=str(int(max(0, tel.catches - self._session_c0) / (el / 3600))) if el > 60 else "0")
-        self.show_val("fps", self.fps_lbl, text="")
         pcs = getattr(tel, "perfect_casts", 0)
         self.show_val("c_pc", self.chip["pc"], text=str(pcs) if self.cfg.perfect_cast or pcs else "off")
         tot = tel.catches + lost
@@ -3429,42 +4062,14 @@ class App:
         active = running or self.starting or self._equip_pending
         stop_mode = active and not self.preview
         self.show_val("mainbtn", self.main_btn,
-                      text=(fl.get("stop", "\u25A0   STOP") + f"  ({self.key('stop')})") if stop_mode else fl.get("start", "\u25B6   START") + f"  ({self.key('run')})",
-                      fg_color=C["red"] if stop_mode else C["accent"],
-                      hover_color=C["red_h"] if stop_mode else C["accent_h"],
-                      text_color=C["red_t"] if stop_mode else C["accent_t"])
-        self.show_val("prevbtn", self.prev_btn, fg_color=C["sel"] if self.preview and running else C["card2"])
+                      text=("\u25A0   Stop fishing" + f"   {self.key('run')}") if stop_mode else "\u25B6   Start fishing" + f"   {self.key('run')}",
+                      fg_color=C["text"] if stop_mode else C["accent"],
+                      hover_color=blend(C["text"], C["air"], 0.12) if stop_mode else C["accent_h"],
+                      text_color=C["air"] if stop_mode else C["accent_t"])
+        self.show_val("prevbtn", self.prev_btn, text="  Stop preview" if self.preview and running else "  Preview",
+                      fg_color=C["sel"] if self.preview and running else C["air"])
         if self.page == "Home" and self.root.state() != "iconic":
             self.draw_viz(tel, running)
-        if getattr(self, "panel", None) is not None:
-            self._draw_panel()
-        if self.rec is not None:
-            blink = int(time.time() * 2) % 2 == 0
-            self.show_val("rec", self.rec, text_color=C["red"] if (blink or not running) else C["card"])
-        if self.power is not None:
-            left = max(0, 100 - int(el // 36))
-            self.show_val("power", self.power, text=f"Power left: {left}%",
-                          text_color=C["red"] if left <= 10 else C["text"])
-            n = {BotState.REELING: 4, BotState.CASTING: 3, BotState.WAITING: 2,
-                 BotState.RECAST_DELAY: 3, BotState.PREVIEW: 2}.get(st, 1)
-            if n != self._usage_n:
-                self._usage_n = n
-                self.usage.delete("all")
-                cols = (C["green"], C["green"], C["amber"], C["red"])
-                for i in range(n):
-                    self.usage.create_rectangle(i * 20, 1, i * 20 + 14, 17, fill=cols[i], outline="")
-        if self.cam_clock is not None:
-            hour = min(6, int(el // 600))
-            mins = int((el % 600) // 10) if hour < 6 else 0
-            self.show_val("camclock", self.cam_clock, text=f"{12 if hour == 0 else hour}:{mins:02d} AM",
-                          fg=C["green"] if hour >= 6 else C["text"])
-        if self.night is not None:
-            hour = min(6, int(el // 600))          # every 10 minutes of fishing = one hour
-            label = "12 AM" if hour == 0 else f"{hour} AM"
-            self.show_val("night", self.night, text=label,
-                          text_color=C["green"] if hour >= 6 else C["text"])
-            self.show_val("nightsub", self.night_sub,
-                          text="6 AM - SHIFT SURVIVED" if hour >= 6 else f"Night {1 + int(el // 3600)}")
         if self._session and not running and not self._equip_pending:
             self._finished_by_itself()
         now = time.time()
@@ -3484,21 +4089,35 @@ class App:
             self.show_val("check", self.check_lbl,
                       text="\u2714  Roblox window found" if self._roblox_ok else "\u2716  Roblox window not found",
                       text_color=C["green"] if self._roblox_ok else C["red"])
-        if running and not self.preview:
-            self.show_val("hud", self.hud_lbl, text=f"\u25CF {name.upper()}   {tel.catches} caught   {self.key('stop')} = stop", fg=col)
+        if running and not self.preview and self.ui.get("strip", True):
+            tot = tel.catches + lost
+            parts = [f"\u25CF  {name}", f"{tel.catches} caught"]
+            if lost:
+                parts.append(f"{lost} got away")
+            if el > 60:
+                parts.append(f"{int(max(0, tel.catches - self._session_c0) / (el / 3600))} per hour")
+            if tot > 4:
+                parts.append(f"{100 * tel.catches // tot}% success")
+            parts += [f"{hh}:{mm:02d}:{ss:02d}", f"{self.key('stop')} stops"]
+            self.show_val("hud", self.hud_lbl, text="      ".join(parts))
             if not self.hud_on:
-                rect = find_roblox_client_rect() if IS_WIN else (0, 0, 1200, 800)
-                if rect:
-                    self.hud.geometry(f"+{rect[0] + rect[2] // 2 - 150}+{rect[1] + 8}")
                 self.hud.deiconify()
                 self.hud_on = True
+            if len(parts) != getattr(self, "_hud_n", 0) or now == self._roblox_t:      # once a second: stays in the middle
+                self._hud_n = len(parts)
+                rect = find_roblox_client_rect() if IS_WIN else (0, 0, 1200, 800)
+                if rect:
+                    at = f"+{rect[0] + (rect[2] - self.hud_lbl.winfo_reqwidth()) // 2}+{rect[1] + 8}"
+                    if at != getattr(self, "_hud_at", None):
+                        self._hud_at = at
+                        self.hud.geometry(at)
         elif self.hud_on:
             self.hud.withdraw()
             self.hud_on = False
 
     def close(self):
         try:
-            for tool in (self.appraiser, self.angler, self.scaler):
+            for tool in (self.appraiser, self.angler, self.scaler, self.charger):
                 if tool is not None:
                     tool.stop()
             if self._equip_eng is not None:

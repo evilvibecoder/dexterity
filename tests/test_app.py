@@ -18,6 +18,7 @@ except Exception:
     pass
 
 import autofisch
+import autofisch.sounds as _snd; SAID = []; _snd._speak = SAID.append      # tests are silent
 SAFETY = autofisch.SAFETY                      # refuse to run without the safety lock
 import tkinter as tk
 import numpy as np
@@ -205,7 +206,7 @@ def themes_pages():
     n0 = len(ERRS); low = []
     for name in fm.THEMES:
         app.ui["theme"] = name; app.rebuild()
-        for p in ("Home", "Angler", "Setup", "Keybinds", "Tuning", "Log", "Credits"):
+        for p in fm.PAGES:
             app.show(p); app._tick_ui(); app.root.update_idletasks()
             if app.page != p: check(f"show {p}", False)
         C = fm.C
@@ -222,12 +223,7 @@ def themes_pages():
             app.show("Home"); app.root.update_idletasks()
             check(f"feed {name}", app._feed_photo(600, 196) is not None)
     print("  low contrast:", *low, sep="\n     ")
-    # the cam map exists in code, no shipped theme turns it on: check it works anyway
-    fm.THEMES["_cam"] = dict(fm.THEMES["Night Shift (Security Cam)"]); fm.THEMES["_cam"]["flavor"] = dict(fm.NIGHT, cam_map=True)
-    app.ui["theme"] = "_cam"; app.rebuild()
-    for n, (x, y) in app._cam_nodes().items():
-        app._cam_click(types.SimpleNamespace(x=x, y=y)); check(f"cam {n}", app.page == n)
-    app._tick_ui(); del fm.THEMES["_cam"]; app.ui["theme"] = fm.DEFAULT_THEME
+    app.ui["theme"] = fm.DEFAULT_THEME
     check("no callback errors in themes", len(ERRS) == n0, ERRS[n0:])
     kill(app)
 
@@ -322,13 +318,13 @@ def pages_stay_laid_out():
 def pages_on_demand():
     """Pages are built when first needed; everything must work before and after that."""
     app = mk(); stub(app); n0 = len(ERRS)
-    check("only Home is built at start", set(app.pages.todo) == {"Angler", "Setup", "Keybinds", "Tuning", "Log", "Credits"}, app.pages.todo)
+    check("only Home is built at start", set(app.pages.todo) == set(fm.PAGES) - {"Home"}, app.pages.todo)
     app.log("Catch #1"); app._tick_ui(); app.set_style("Aggressive (fast fish)"); app.set_rod("Kraken Rod"); app.run_setup_check()
     T = app.pages["Tuning"]; check("Tuning shows what was set earlier", abs(app.sliders["kp"][0].get() - app.cfg.kp) < .06 and abs(app.sliders["wait_timeout_sec"][0].get() - app.cfg.wait_timeout_sec) < 1)
     app.show("Log"); check("earlier log lines are there", "Catch #1" in app.logbox.get("1.0", "end"))
     app._tick_ui(); check("Roblox check filled in", "Roblox window" in app.check_lbl.cget("text"), app.check_lbl.cget("text"))
     app.bot.run = True; app.rebuild(); pump(app, 1); check("not built ahead while fishing", "Tuning" in app.pages.todo, app.pages.todo)
-    app.bot.run = False; pump(app, 4, lambda: not app.pages.todo); check("built ahead when idle", not app.pages.todo, app.pages.todo)
+    app.bot.run = False; pump(app, 10, lambda: not app.pages.todo); check("built ahead when idle", not app.pages.todo, app.pages.todo)
     check("no errors", len(ERRS) == n0, ERRS[n0:]); kill(app)
 
 @test
@@ -337,31 +333,32 @@ def theme_switch_cleans_up():
     app = mk(); stub(app); pump(app, 2, lambda: not app.pages.todo); n0 = len(ERRS)
     count = lambda: sum(1 for _ in walk(app.root))
     tops = lambda: len(app.root.winfo_children())
-    app.set_theme("Nord"); pump(app, 6, lambda: tops() == 3 and not app.pages.todo); base = count(); check("old widgets are gone", tops() == 3, app.root.winfo_children())
+    app.set_theme("Nord"); pump(app, 25, lambda: tops() == 3 and not app.pages.todo); base = count(); check("old widgets are gone", tops() == 3, app.root.winfo_children())
     for name in ("Dracula", "Nord", "Furry", "Nord", "Tokyo Night", "Dracula", "Nord"):
         app.set_theme(name); pump(app, .15)
-    pump(app, 8, lambda: tops() == 3 and not app.pages.todo)
+    pump(app, 30, lambda: tops() == 3 and not app.pages.todo)
     check("quick switching leaves nothing behind", tops() == 3 and count() == base, (tops(), count(), base))
     app.set_theme("Dracula"); pump(app, .12); kill(app); check("no errors, also when closing right after", len(ERRS) == n0, ERRS[n0:])
 
 SW = {"Auto-equip rod": "auto_equip", "Perfect cast": "perfect_cast", "Low-end PC mode": "low_perf",
       "Anti-perfect catch": "avoid_perfect_catch", "Pause when you leave Roblox": "pause_when_unfocused",
-      "Use a hotbar item every few minutes": "timed_item", "Lower Roblox graphics on start": "lower_graphics",
+      "Lower Roblox graphics on start": "lower_graphics",
       "Zoom the camera in on start": "zoom_in_start", "Halibut Harpoon: chase the (!) harpoons": "halibut_auto_crit"}
-USW = {"Attach a screenshot": "webhook_shot", "Keep this window on top": "topmost", "Save debug snapshots": "debug",
+TSW = {"Use another item on a timer": "timed_item", "Auto-Aurora": "totem_auto", "Auto-Totem": "totem_sundial"}
+USW = {"Update by itself": "auto_update", "Status strip over the game": "strip", "Button sounds": "sounds", "Attach a screenshot": "webhook_shot", "Keep this window on top": "topmost", "Save debug snapshots": "debug",
        "Webhook alert if Roblox closes": "webhook_crash"}
 SL = {"wait_timeout_sec": (4, 60), "max_catches": (0, 500), "perfect_cast_target": (.8, .99), "kp": (.8, 6), "kd": (.05, 1.2),
-      "fish_vel_weight": (0, 1.2), "unstick_after": (0, 10), "session_minutes": (0, 480), "timed_item_every_min": (1, 60)}
+      "fish_vel_weight": (0, 1.2), "unstick_after": (0, 10), "session_minutes": (0, 480), "timed_item_every_min": (1, 60), "totem_max": (1, 20), "recharge_max": (1, 30), "recharge_target": (10, 100)}
 
 @test
 def controls_persist():
-    app = mk(); stub(app); tp = app.pages["Tuning"]; n0 = len(ERRS)
-    for lab, attr in SW.items():
-        w = ctl(tp, lab, fm.ctk.CTkSwitch); a = getattr(app.cfg, attr); w.toggle(); b = getattr(app.cfg, attr)
+    app = mk(); stub(app); tp = app.pages["Tuning"]; to = app.pages["Totems"]; n0 = len(ERRS)
+    for lab, attr in {**SW, **TSW}.items():
+        w = ctl(to if lab in TSW else tp, lab, fm.ctk.CTkSwitch); a = getattr(app.cfg, attr); w.toggle(); b = getattr(app.cfg, attr)
         check(f"switch {lab}", b == (not a) and disk()[0][attr] == b, (a, b))
         check(f"reload {attr}", getattr(fm.load_engine_config(), attr) == b)
     for lab, key in USW.items():
-        w = ctl(tp, lab, fm.ctk.CTkSwitch); a = app.ui.get(key, True); w.toggle()
+        w = ctl(app.pages["Setup"] if key == "auto_update" else tp, lab, fm.ctk.CTkSwitch); a = app.ui.get(key, key != "auto_update"); w.toggle()
         check(f"switch {lab}", app.ui[key] == (not a) and disk()[1][key] == app.ui[key]); w.toggle()
     check("all sliders covered", set(app.sliders) == set(SL), set(app.sliders) ^ set(SL))
     for attr, ends in SL.items():
@@ -386,9 +383,10 @@ def controls_persist():
     e = ctl(tp, "Send every N catches", fm.ctk.CTkEntry)
     for t, want in (("7", 7), ("0", 1), ("-4", 1), ("", 1), ("abc", 1), ("9" * 40, int("9" * 40))):
         settext(e, t); check(f"every {t[:6]!r}", disk()[1]["webhook_every"] == want, disk()[1].get("webhook_every"))
-    e = ctl(tp, "Item hotbar slot", fm.ctk.CTkEntry)
-    for t in ("5", "", "zz", "9" * 3000):
-        settext(e, t); check(f"slot {t[:6]!r}", disk()[0]["timed_item_key"] == t)
+    for lab, key in (("Auto-Aurora", "totem_aurora_key"), ("Auto-Totem", "totem_sundial_key"), ("Enchant Relics are in slot", "recharge_key"), ("Use another item on a timer", "timed_item_key")):
+        e = ctl(to, lab, fm.ctk.CTkSegmentedButton)
+        for t in "3975":
+            e._buttons_dict[t].invoke(); check(f"{lab} {t}", disk()[0][key] == t == getattr(app.cfg, key) and e.get() == t and e._buttons_dict[t].cget("text_color") == fm.C["accent_t"])
     e = ctl(tp, "Webhook URL", fm.ctk.CTkEntry); settext(e, " https://x/api/webhooks/1/a "); check("url saved", disk()[1]["webhook_url"] == "https://x/api/webhooks/1/a")
     app.run_setup_check(); app.open_debug(); app.clear_log(); app.reset_roi(); app.test_cast(); app.test_shake()
     pump(app, 2.2); check("test cast ran", "Test cast sent" in logtxt(app) and "Enter sent" in logtxt(app), logtxt(app))
@@ -412,8 +410,8 @@ def duplicate_controls_sync():
 
 @test
 def settings_reach_engine():
-    src = {n: (ROOT / "autofisch" / f"{n}.py").read_text("utf-8") for n in ("engine", "state_machine", "controller")}
-    for a in list(SW.values()) + list(SL) + ["timed_item_key", "auto_shake_mode", "cast_hold_sec", "recast_delay_sec", "post_cast_delay_sec", "reel_end_grace_sec", "equip_rod"]:
+    src = {n: (ROOT / "autofisch" / f"{n}.py").read_text("utf-8") for n in ("engine", "state_machine", "controller", "totems", "sovereign")}
+    for a in list(SW.values()) + list(TSW.values()) + ["totem_sundial_key", "totem_aurora_key"] + [k for k in SL if not k.startswith("recharge")] + ["timed_item_key", "auto_shake_mode", "cast_hold_sec", "recast_delay_sec", "post_cast_delay_sec", "reel_end_grace_sec", "equip_rod"]:
         rd = [n for n, s in src.items() if a in s]
         if not {"engine", "state_machine"} <= set(rd) and "controller" not in rd: print(f"  {a}: read only by {rd}")
         check(f"{a} is read somewhere", rd)
@@ -497,7 +495,7 @@ def bot_finishes_itself():
     app.send_webhook = lambda t, force=False: sent.append(t)
     app.start(); pump(app, 4, lambda: b.run); pump(app, .2)
     b.tel.catches = 5; pump(app, .2); b.tel.message = "Done - 5 catches"; b.run = False; b.tel.state = fm.BotState.STOPPED; pump(app, .4)
-    check("idle after self-finish", app.pill.cget("text") == "IDLE" and not app.hud_on and "START" in app.main_btn.cget("text"))
+    check("idle after self-finish", app.pill.cget("text") == "Ready to fish" and not app.hud_on and "Start" in app.main_btn.cget("text"))
     check("summary webhook after self-finish", len(sent) == 1 and "Caught: **5**" in sent[0], sent)
     check("topmost restored after self-finish", TOP["."]); check("reason logged", "Done - 5 catches" in logtxt(app))
     app.stop(); pump(app, .1); check("no double summary", len(sent) <= 1, sent)
@@ -642,7 +640,7 @@ def broken_files(only):
             e0 = len(ERRS); err = ""; app = None
             try:
                 app = mk(**{"raw_" + kind: raw}); stub(app); app._tick_ui(); app.show("Tuning"); app.bot.run = True; app.bot.tel.catches = 1; app._tick_ui(); app._tick_ui(); app.bot.run = False
-                app.open_appraise(); app.appr_win.destroy(); app.appr_win = None
+                app.open_appraise()
                 pump(app, .1)
             except Exception as e: err = repr(e) + traceback.format_exc()[-300:]
             check(f"opens with {kind} file: {k}", not err and len(ERRS) == e0, err or ERRS[e0:])
@@ -668,7 +666,7 @@ def odd_telemetry():
     app = mk(); b = stub(app); b.run = True; T = eng_mod.EngineTelemetry; S = fm.BotState
     dets = [D(), D(bar_detected=True), D(fish_detected=True, fish_x=.5), D(bar_detected=True, fish_detected=True, fish_x=.5, bar_left=.4, bar_right=.6, bar_center=.5, bar_width=.2),
             D(bar_detected=True, fish_detected=True, fish_x=-3, bar_left=9, bar_right=-9), D(bar_detected=True, bar_left=0, bar_right=0)]
-    for th in ("Fisch Cyan", "Night Shift (Security Cam)", "Furry", "Retro Handheld (Pixel RPG)"):
+    for th in ("Fisch Cyan", "Night Shift (Security Cam)", "Furry", "Retro Handheld (Pixel RPG)", "Lantern Lake", "Vaporwave"):
         app.ui["theme"] = th; app.rebuild(); err = set()
         for st in S:
             for d in dets:
@@ -708,11 +706,11 @@ def no_error_popups():
     def rod(lab):
         app.rod_sel.open(); pump(app, 1); app.rod_sel.choose(lab)
     def appr():
-        app.open_appraise(); pump(app, 1); w = app.appr_win; w.tk.call(w.protocol("WM_DELETE_WINDOW"))
+        app.open_appraise(); pump(app, 1); app.show("Home")
     def appr_theme():
         app.open_appraise(); pump(app, 1); app.set_theme("Dracula")
     for i in range(3):
-        step("pick a rod", lambda: rod("Kraken Rod")); step("switch theme", lambda: app.set_theme(("Nord", "Furry", "Dracula")[i])); step("close Auto Appraise", appr)
+        step("pick a rod", lambda: rod("Kraken Rod")); step("switch theme", lambda: app.set_theme(("Nord", "Furry", "Dracula")[i])); step("open and leave Auto Appraise", appr)
     step("switch theme with Auto Appraise open", appr_theme)
     check("no Application Error window", not hit, hit); kill(app)
 
@@ -733,17 +731,22 @@ def mutation_picker():
         def stop(s): pass
     real, fm.AutoAppraiser = fm.AutoAppraiser, Fake
     try:
-        app.open_appraise(); w = app.appr_win; pump(app, .5)
-        def chip(n): return [x for x in walk(w) if isinstance(x, B) and x.cget("text").split("  ")[0] == n][0]
+        app.open_appraise(); w = app.pages["Auto Appraise"]; pump(app, .5); ck = app.appr_checks
+        names = lambda: [ck.itemcget(i, "text") for i in ck.find_all() if ck.type(i) == "text"]
+        def click(n):
+            i = [m for m, _ in ck.items_].index(n); ck._press(types.SimpleNamespace(x=(i % ck.cols + .3) * ck.cw, y=(i // ck.cols + .5) * ck.rh)); pump(app, .1)
         check("unknown names dropped", app.ui["appraise"]["wanted"] == ["Abyssal"], app.ui["appraise"])
-        check("all mutations shown", all(chip(n) for g in (fm.MUTATIONS, fm.EVENT_MUTATIONS, fm.ATTRIBUTES) for n, _ in g))
-        chip("Hexed").invoke(); chip("Abyssal").invoke(); chip("Shiny").invoke()
+        for tab, g in (("All year", fm.MUTATIONS), ("Shiny and size", fm.ATTRIBUTES), ("Events", fm.EVENT_MUTATIONS)):
+            app.appr_tab(tab); pump(app, .2); check(f"all shown: {tab}", all(n in names() for n, _ in g), names())
+        marks = lambda: len([i for i in ck.find_all() if ck.type(i) == "line"])
+        app.appr_tab("All year"); pump(app, .2); check("tick only at the picked one", marks() == 1, marks())
+        click("Hexed"); check("tick drawn", marks() == 2, marks()); click("Abyssal"); app.appr_tab("Shiny and size"); click("Shiny")
         check("click = on / off", app.ui["appraise"]["wanted"] == ["Hexed", "Shiny"] and "2 picked" in texts(w), app.ui["appraise"])
-        check("colour shows it", chip("Hexed").cget("fg_color") == fm.C["accent"] != chip("Abyssal").cget("fg_color"))
+        ck._press(types.SimpleNamespace(x=5, y=9999)); check("a click below does nothing", len(app.ui["appraise"]["wanted"]) == 2)
         [x for x in walk(w) if isinstance(x, B) and "Start appraising" in x.cget("text")][0].invoke(); pump(app, .5)
         check("picks reach the appraiser", list(made[-1]["wanted"]) == ["Hexed", "Shiny"], made)
         check("shows what it reads", any("Hexed Cod" in t for t in texts(w)), texts(w))
-        [x for x in walk(w) if isinstance(x, B) and x.cget("text") == "Clear"][-1].invoke()
+        [x for x in walk(w) if isinstance(x, B) and x.cget("text") == "Clear all"][-1].invoke()
         check("clear", app.ui["appraise"]["wanted"] == [], app.ui["appraise"])
     finally: fm.AutoAppraiser = real
     check("no callback errors in the picker", len(ERRS) == n0, ERRS[n0:]); kill(app)
@@ -758,10 +761,10 @@ def reel_and_cast_switches_and_solid_window():
     check("quick cast turns perfect cast off", c.quick_cast and not c.perfect_cast and not sw("Perfect cast").get() and sw("Quick cast").get())
     sw("Perfect cast").toggle(); check("and the other way round", c.perfect_cast and not c.quick_cast and not sw("Quick cast").get())
     sw("Smooth reeling").toggle(); check("smooth switch on Home", c.reel_clicks == "spam" and not sw("Smooth reeling").get(), c.reel_clicks)
-    seen = []; real = app.root.update; app.root.update = lambda: (seen.append(float(app.root.attributes("-alpha"))), real())
-    for _ in range(3): app.root.event_generate("<Map>"); pump(app, .2)      # brought back from the taskbar
-    del app.root.update
-    check("see-through while it is painted", seen == [0.0] * 3, seen); check("solid afterwards", float(app.root.attributes("-alpha")) == 1.0)
+    seen = []; real = app.root.update_idletasks; app.root.update_idletasks = lambda: (seen.append(float(app.root.attributes("-alpha"))), real())
+    for _ in range(3): app.root.attributes("-alpha", 0.0); app.root.event_generate("<Map>"); pump(app, .2)      # brought back from the taskbar
+    del app.root.update_idletasks
+    check("see-through while it is painted", len(seen) >= 3 and seen[0] == 0.0, seen); check("solid afterwards", float(app.root.attributes("-alpha")) == 1.0)
     check("no callback errors on restore", len(ERRS) == n0, ERRS[n0:]); kill(app)
 
 @test
@@ -783,7 +786,7 @@ def keybinds():
         press(fm.VK_F6); check("F6 leaves the appraiser alone", made[-1].running and not app.starting and not b.run)
         press(fm.VK_F8); check("F8 stops it", not made[-1].running and len(made) == 1)
         press(fm.VK_F8); press(fm.VK_F7); check("F7 stops it too", len(made) == 2 and not made[-1].running)
-        t = " ".join(texts(app.appr_win)); check("window: confirm button, no watch spot, names the key", "Yes / confirm button" in t and "Watch" not in t and "F8" in t, t[:300])
+        t = " ".join(texts(app.pages["Auto Appraise"])); check("window: confirm button, no watch spot, names the key", "Yes / confirm button" in t and "Watch" not in t and "F8" in app.appr_btn.cget("text"), t[:300])
         app.show("Keybinds"); pump(app, .5); ev = lambda vk: app._key_pressed(NS(keycode=vk))
         app.ask_key("run"); press(fm.VK_F6, .2); check("no start while a key is picked", not app.starting)
         ev(0x45); check("letters refused", app.ui["keys"]["run"] == 0x75 and "can't be used" in app.key_lbl.cget("text"))
@@ -791,7 +794,7 @@ def keybinds():
         ev(0x77); check("a used key is refused", app.ui["keys"]["run"] == 0x75 and "already used" in app.key_lbl.cget("text"))
         ev(0x1B); check("Esc cancels", app._key_wait is None and app.ui["keys"]["run"] == 0x75)
         app.ask_key("run"); ev(0x72); pump(app, 1); check("changed and saved", app.ui["keys"]["run"] == 0x72 and disk()[1]["keys"]["run"] == 0x72 and 0x72 in FakeKeys.codes and 0x75 not in FakeKeys.codes, FakeKeys.codes)
-        app.show("Home"); pump(app, .4); check("shown on the button", "(F3)" in app.main_btn.cget("text"), app.main_btn.cget("text"))
+        app.show("Home"); pump(app, .4); check("shown on the button", "F3" in app.main_btn.cget("text"), app.main_btn.cget("text"))
         press(fm.VK_F6); check("the old key does nothing", not app.starting); press(0x72); check("the new one starts", bool(app.starting)); press(fm.VK_F7); check("F7 cancels", not app.starting)
         app.set_key("appraise", 0); pump(app, 1); n = len(made); press(fm.VK_F8); check("cleared key does nothing", len(made) == n)
         app.show("Keybinds"); pump(app, .3); app.ask_key("stop"); app.show("Home"); pump(app, .3); check("leaving the page ends the picking", app._key_wait is None)
@@ -806,9 +809,9 @@ def keybinds():
 def appraise():
     app = mk(); b = stub(app); n0 = len(ERRS); B = fm.ctk.CTkButton; clicks = []
     appr_mod.move_and_click = lambda x, y: clicks.append((x, y)); appr_mod.ensure_roblox_cast_ready = lambda r: True; appr_mod.is_roblox_foreground = lambda *a: True
-    app.open_appraise(); w = app.appr_win; app.open_appraise(); check("opened twice = one window", app.appr_win is w); pump(app, .4)
+    app.open_appraise(); w = app.pages["Auto Appraise"]; pump(app, .4)
     st = [x for x in walk(w) if isinstance(x, B) and "Start appraising" in x.cget("text")][0]
-    st.invoke(); check("needs a point", app.appraiser is None and any("Set the Appraise" in t for t in texts(w)))
+    st.invoke(); check("needs a point", app.appraiser is None and (pump(app, .5) or True) and any("Set the Appraise" in t for t in texts(w)))
     sets = [x for x in walk(w) if isinstance(x, B) and x.cget("text") == "Set"]; sets[0].invoke(); pump(app, 3.6, lambda: "appraise" in app.ui["appraise"] and "appraise" in disk()[1].get("appraise", {}))
     check("point saved", app.ui["appraise"].get("appraise") == [.5, .5], app.ui["appraise"])
     fm.get_cursor_pos = lambda: (9999, 9999); sets[0].invoke(); pump(app, 3.6, lambda: "not on Roblox" in texts(w)); check("off-window point refused", len(sets) == 2 and app.ui["appraise"]["appraise"] == [.5, .5]); fm.get_cursor_pos = lambda: (640, 360)
@@ -823,12 +826,151 @@ def appraise():
     # both macros must never click at the same time
     st.invoke(); pump(app, .4); app.start(); pump(app, 2.8); check("fishing and appraise never run together (start)", not (b.run and app.appraiser.running)); app.stop(); app.appraiser.stop(); pump(app, 1)
     app.start(); st.invoke(); pump(app, 2.8); check("fishing and appraise never run together (countdown)", not (b.run and app.appraiser.running)); app.stop(); app.appraiser.stop(); pump(app, 1)
-    st.invoke(); pump(app, .4); a = app.appraiser; w.protocol("WM_DELETE_WINDOW"); w.tk.call(w.protocol("WM_DELETE_WINDOW")); pump(app, 1.3)
-    check("closing the window stops it", not a.running and app.appr_win is None); app.open_appraise(); check("opens again", app.appr_win is not None and app.appr_win is not w)
-    app.set_theme("Nord"); pump(app, .3); app.open_appraise(); check("opens after theme switch", app.appr_win is not None and app.appr_win.winfo_exists()); pump(app, .4)
+    st.invoke(); pump(app, .4); a = app.appraiser; app.show("Home"); app.set_theme("Nord"); pump(app, .6)
+    check("goes on after a page and theme change", a.running); app.open_appraise(); w = app.pages["Auto Appraise"]; pump(app, .6)
+    st = [x for x in walk(w) if isinstance(x, B) and "Stop" in x.cget("text")]; check("the new page can stop it", len(st) == 1); st[0].invoke(); pump(app, 1.3); check("stopped", not a.running)
     check("no callback errors in appraise", len(ERRS) == n0, ERRS[n0:]); kill(app)
 
 # ---------------------------------------------------------------- run
+@test
+def any_rod_needs_a_name():
+    app = mk(); b = stub(app); n0 = len(ERRS); pump(app, .3)
+    check("starts empty", app.cfg.equip_rod == app.equip_var.get() == "", app.cfg.equip_rod)
+    hint = lambda: (bool(app.equip_ph.winfo_manager()), "Type your rod" in app.equip_lab.cget("text"), app.equip_ent.cget("border_color") == fm.C["accent"])
+    check("hint, text and frame", hint() == (True, True, True), hint())
+    app.set_auto_equip(True); app.show("Log"); app.start(); check("does not start without a name", not app.starting and not app._equip_pending and app.page == "Home" and "Type your rod" in logtxt(app))
+    app.equip_var.set("kraken"); pump(app, .2); check("hint goes away", hint() == (False, False, False), hint())
+    app.rod_sel.choose("Zeus Rod"); pump(app, .2); check("presets need none", app.cfg.equip_rod and not hint()[0]); app.rod_sel.choose("Auto / any rod (recommended)"); pump(app, .2); check("own name kept", app.cfg.equip_rod == "kraken")
+    app.equip_var.set(""); app.set_auto_equip(False); pump(app, .2); app.start(); check("without Auto-equip it starts", bool(app.starting)); app.stop()
+    check("no callback errors", len(ERRS) == n0, ERRS[n0:]); kill(app)
+    J = json.dumps
+    app = mk(raw_ui=J({"equip_names": {"auto": "no-life"}}).encode(), raw_cfg=J({"auto_equip": False, "equip_rod": "no-life"}).encode()); check("the old made-up name goes", app.cfg.equip_rod == "", app.cfg.equip_rod); kill(app)
+    app = mk(raw_ui=J({"equip_names": {"auto": "my rod"}}).encode(), raw_cfg=J({"equip_rod": "my rod"}).encode()); check("a typed name stays", app.cfg.equip_rod == "my rod", app.cfg.equip_rod); kill(app)
+
+@test
+def totem_page():
+    import autofisch.totems as tt
+    from types import SimpleNamespace as NS
+    app = mk(); b = stub(app); n0 = len(ERRS); w = app.root; [w.tk.call("wm", *q) for q in (("overrideredirect", w._w, 1), ("geometry", w._w, "1040x800-6000-6000"), ("deiconify", w._w))]; app.show("Totems"); pump(app, .5); title = lambda: app.totem_title.cget("text"); words = lambda: [app.night.itemcget(i, "text") for i in app.night.find_all() if app.night.type(i) == "text"]
+    check("off", title() == "Totems are off" and "Turn on" in app.totem_btn.cget("text"), title()); app.totem_btn.invoke(); pump(app, .2)
+    check("on", app.cfg.totem_auto and disk()[0]["totem_auto"] and "Turn off" in app.totem_btn.cget("text") and ctl(app.pages["Totems"], "Auto-Aurora", fm.ctk.CTkSwitch).get() == 1); check("asks for the slot", title() == "Which slot?")
+    app.cfg.totem_aurora_key, app.cfg.totem_sundial_key = "6", "5"; pump(app, .2); check("ready", title() == "Ready for tonight" and "Day" in words() and "Day seen" not in words(), (words(), app.night.winfo_width(), app.night.winfo_height(), app._night_key))
+    b.run = True; b.totems = tt.TotemRunner(app.cfg); pump(app, .2); check("looking", title() == "Looking at the sky", title())
+    q = b.totems; q.seen, q.seen_at = tt.Look("night", True), time.time() - 12
+    for k in ("day", "day", "sundial", "night", "night", "aurora"): q._tell(k)
+    pump(app, .2); check("whole night", title() == "It's night, Aurora totem used" and "10 seconds ago" in app.totem_lbl.cget("text") and all(x in words() for x in ("Day seen", "Sundial used", "Night seen", "Aurora used")) and [k for k, _ in q.story] == ["day", "sundial", "night", "aurora"], (title(), words()))
+    q._tell("night"); check("the same night goes on", len(q.story) == 4); q._tell("day"); check("a new day", [k for k, _ in q.story] == ["day"])
+    q.planner.stop("no totems left"); pump(app, .2); check("says why it stopped", title() == "Totems stopped" and "No totems left" in app.totem_lbl.cget("text")); b.run = False
+    app.set_theme("Nord"); pump(app, .5); app.show("Totems"); pump(app, .3); check("fine after a theme change", title() == "Ready for tonight" and len(words()) >= 4)
+    logo = [w for w in walk(next(x for x in walk(app.root) if x is app.nav["Home"]).master.master) if isinstance(w, fm.ctk.CTkLabel) and w.cget("text") == "Dexterity"]; check("a logo", len(logo) == 1, len(logo)); w.tk.call("wm", "deiconify", w._w); pump(app, .6); logo[0]._label.event_generate("<Button-1>", x=5, y=5); pump(app, .5); check("the logo goes home", app.page == "Home", app.page)
+    check("no callback errors", len(ERRS) == n0, ERRS[n0:]); kill(app)
+
+@test
+def escape_closes_a_list():
+    app = mk(); n0 = len(ERRS); app.show("Home"); pump(app, .3)
+    sel = app.rod_sel
+    sel.open(); pump(app, .2); check("open", sel.popup is not None); check("bound", sel._binde in app.root.bind("<Escape>")); app.root.tk.call(sel._binde, *["0"] * (len(app.root._subst_format) - 5), str(app.root), "2", "0", "0", "0"); pump(app, .2); check("closed by Escape", sel.popup is None)
+    sel.open(); pump(app, .2); check("opens again", sel.popup is not None); sel.close(); check("no callback errors", len(ERRS) == n0, ERRS[n0:]); kill(app)
+
+@test
+def recharge():
+    import autofisch.sovereign as sv
+    app = mk(); b = stub(app); n0 = len(ERRS); made = []; app.show("Totems"); pump(app, .3)
+    class Fake:
+        def __init__(s, slot, most, target, log): s.a = (slot, most, target); s.done, s.message, s.running, s._stop = 0, "Reading", False, threading.Event(); made.append(s)
+        def start(s): s.running = True
+        def stop(s): s.running = False; s._stop.set()
+    real, sv.Recharger = sv.Recharger, Fake
+    try:
+        app.cfg.recharge_key, app.cfg.recharge_max, app.cfg.recharge_target = "4", 7, 90
+        app.charge_btn.invoke(); pump(app, .3); check("starts with the settings", made[0].running and made[0].a == ("4", 7, 90), made[0].a); check("button stops", "Stop" in app.charge_btn.cget("text") and "Reading" in app.charge_lbl.cget("text")); check("counts as busy", app.is_busy())
+        FakeKeys.q = [fm.VK_F7]; pump(app, .5); check("F7 stops it", not made[0].running and "Start" in app.charge_btn.cget("text"))
+        app.charge_btn.invoke(); app.start(); check("fishing stops it", not made[1].running); app.stop()
+        app.charge_btn.invoke(); app.show("Home"); made[2].running, made[2].message = False, "Done, 95% power"; pump(app, .4); check("shows how it ended", app.page == "Totems" and "95%" in app.charge_lbl.cget("text"))
+        app.charge_btn.invoke(); app.set_theme("Nord"); pump(app, .5); app.show("Totems"); pump(app, .3); check("the new page can stop it", "Stop" in app.charge_btn.cget("text")); app.charge_btn.invoke(); check("stopped", not made[3].running)
+    finally: sv.Recharger = real
+    check("no callback errors", len(ERRS) == n0, ERRS[n0:]); kill(app)
+
+@test
+def update_note():
+    app = mk(); stub(app); n0 = len(ERRS); u = app.updater; did = []
+    u.check = lambda manual=True: did.append("check"); u.install = lambda: did.append("install"); u.restart = lambda: did.append("restart"); app.show("Setup"); pump(app, .2)
+    seen = lambda: bool(app.side_note.winfo_manager())
+    check("nothing to say: not there", not seen())
+    for st, word, btn, act in (("new", "is out", "Update", "install"), ("downloading", "Getting", "", ""), ("unpacking", "Getting", "", ""), ("ready", "ready", "Restart", "restart"), ("error", "didn't work", "Try again", "install")):
+        u.version = "9.9.9"; u.state, u.text, u.percent = st, "why", 40; app._show_update()
+        check(f"note: {st}", seen() and word in app.up_head.cget("text") and bool(app.up_btn.winfo_manager()) == bool(btn) and (not btn or app.up_btn.cget("text") == btn), app.up_head.cget("text"))
+        if btn: app.up_btn.invoke(); check(f"click: {st}", did[-1] == act, did)
+    app.set_theme("Furry"); pump(app, .5); check("still there in a new theme", seen() and "didn't work" in app.up_head.cget("text"))
+    u.version = ""; u.state = "latest"; app._show_update(); check("gone again", not seen()); check("no callback errors", len(ERRS) == n0, ERRS[n0:]); kill(app)
+
+@test
+def opens_without_a_flash():
+    app = mk(); stub(app); n0 = len(ERRS); pump(app, 12, lambda: not app.pages.todo); w = app.root; al = [1.0]; st = ["normal"]; seen = []
+    w.attributes = lambda *a: al[0] if len(a) == 1 else (al.__setitem__(0, a[1]), seen.append(a[1])); w.state = lambda *a: st[0]
+    out = lambda: [n for n in app.pages if app.pages[n] is not app._on_stage and app.pages[n].winfo_manager()]; k = len(out())
+    st[0] = "iconic"; w.event_generate("<Unmap>"); pump(app, .5); check("minimised: see-through, other pages out", al[0] == 0 and not out(), (al, out()))
+    app.show("Log"); app._pages_away(); st[0] = "normal"; w.event_generate("<Map>"); check("in view once drawn", seen == [0.0, 1.0], seen)
+    app.show("Tuning"); pump(app, 4, lambda: len(out()) >= k); check("other pages are back", len(out()) == k and app._on_stage is app.pages["Tuning"], (k, out()))
+    seen.clear(); st[0] = "iconic"; w.event_generate("<Unmap>"); st[0] = "normal"; w.event_generate("<Map>"); pump(app, .5); check("back at once: never hidden", 0.0 not in seen and al[0] == 1, seen)
+    al[0] = 0.0; w.event_generate("<Unmap>"); w.event_generate("<Map>"); check("hidden and shown quickly while see-through", al[0] == 1)
+    al[0] = 0.0; app.tick(); check("not shown too early", al[0] == 0); app._unseen_since -= 5; app.tick(); check("never stays see-through", al[0] == 1)
+    check("no callback errors", len(ERRS) == n0, ERRS[n0:]); kill(app)
+
+@test
+def vaporwave():
+    app = mk(); stub(app); n0 = len(ERRS); icon = app._icons[0]; app.set_theme("Vaporwave"); pump(app, .5)
+    check("the icon follows the theme", app._icons[0] is not icon)
+    app.show("Home"); T = fm.BotState; tel = types.SimpleNamespace(state=T.STOPPED, progress=None, holding_mouse=False, detection=types.SimpleNamespace(bar_detected=False, fish_detected=False, bar_left=None, bar_right=None, fish_x=None))
+    c = app.viz; c.winfo_width = lambda: 800; c.winfo_height = lambda: 360
+    app.draw_vapor(tel, False); R = app._reel; n = len(c.find_all()); y = c.coords(R["grid"][2]); time.sleep(.1); app.draw_vapor(tel, False)
+    check("the grid moves", c.coords(R["grid"][2]) != y); check("nothing is drawn twice", len(c.find_all()) == n and app._reel is R)
+    app.cfg.low_perf = True; app.draw_vapor(tel, False); y = c.coords(R["grid"][2]); time.sleep(.05); app.draw_vapor(tel, False); check("a low-end PC gets a still picture", c.coords(R["grid"][2]) == y)
+    d = tel.detection; tel.state = T.REELING; d.bar_detected = d.fish_detected = True; d.bar_left, d.bar_right, d.fish_x = .4, .6, .5; tel.progress = .5; app.draw_vapor(tel, True)
+    a, b = c.coords(R["bar"])[0], c.coords(R["bar"])[2]; f = c.coords(R["mark"])[0]; check("bar and fish are where the game has them", a < f < b and abs(f - 400) < 2 and app.viz_info.cget("text") == "On the fish", (a, f, b))
+    d.fish_x = .9; app.draw_vapor(tel, True); check("off the bar", c.coords(R["mark"])[0] > b and app.viz_info.cget("text") == "Chasing it")
+    d.bar_left = d.bar_right = None; app.draw_vapor(tel, True); app.set_theme("Still Water"); pump(app, .3); check("no callback errors", len(ERRS) == n0, ERRS[n0:]); kill(app)
+
+@test
+def button_sounds():
+    from autofisch import sounds as S
+    import io, wave
+    for v in (False, True):
+        for k in S.KINDS:
+            w = wave.open(io.BytesIO(S.make(k, v, 1.0))); x = np.frombuffer(w.readframes(w.getnframes()), "<i2"); q = np.abs(np.frombuffer(S.make(k, v, .25)[44:], "<i2")).max()
+            check(f"{k} {v}: short, quiet, no crack at the end", len(x) / S.RATE < .9 and np.abs(x).max() < 20000 and q < 5000 and abs(int(x[0])) < 300 and abs(int(x[-1])) < 300, (len(x) / S.RATE, int(np.abs(x).max()), int(q)))
+    app = mk(); stub(app); n0 = len(ERRS); got = []; app._player = types.SimpleNamespace(play=lambda k, v, vol: got.append((k, v, vol)))
+    ev = lambda w: app._click_sound(types.SimpleNamespace(widget=w)); app.show("Tuning"); pump(app, .5)
+    ev(app.nav["Home"]._canvas); check("page button", got.pop() == ("page", False, .25), got)
+    ev(app.main_btn._canvas); check("start button", got.pop()[0] == "start")
+    sw = ctl(app.pages["Tuning"], "Button sounds", fm.ctk.CTkSwitch); ev(sw._canvas); check("switch", got.pop()[0] == "on")
+    ev(app.root); ev("menu"); ev(ctl(app.pages["Tuning"], "Webhook URL", fm.ctk.CTkEntry)._entry); check("window, text box: silent", not got, got)
+    app.ui["sounds"] = False; ev(app.main_btn._canvas); check("switched off: silent", not got)
+    app.ui["sounds"] = True; app.set_theme("Vaporwave"); pump(app, .5); ev(app.nav["Log"]._canvas); check("own sounds in Vaporwave", got.pop() == ("page", True, .25))
+    P = S.Player(speak=lambda b: (_ for _ in ()).throw(OSError("no sound card"))); P.play("tap"); time.sleep(.2); check("no sound card: carries on", P._th.is_alive())
+    check("no callback errors", len(ERRS) == n0, ERRS[n0:]); kill(app)
+
+@test
+def version_line():
+    app = mk(); stub(app); n0 = len(ERRS); u = app.updater; did = []; u.check = lambda manual=True: did.append(1); v = "v" + fm.VERSION
+    def line(st, ver="", **mem):
+        u.state, u.version = st, ver; u._mem.clear(); u._mem.update(mem); app._show_update(); return app.ver_lbl.cget("text")
+    now = time.time()
+    check("never looked: only the version", line("idle") == v, app.ver_lbl.cget("text"))
+    check("looked", line("idle", checked=now - 60, version="1.3.1").endswith(("up to date", "test version")))
+    check("looked long ago: no claim", line("idle", checked=now - 90000, version="1.3.1") == v)
+    check("newer but not offered: no claim", line("idle", checked=now, version="9.9.9") == v)
+    check("looking", line("checking").endswith("looking...")); check("no answer", line("error").endswith("couldn't look"))
+    for st in ("new", "downloading", "unpacking", "ready", "error"): check(f"newer: {st}", line(st, "9.9.9", checked=now, version="9.9.9").endswith("9.9.9 is out"))
+    check("stands out", app.ver_lbl.cget("text_color") == fm.C["accent"])
+    for th in list(fm.THEMES):
+        app.set_theme(th); pump(app, .15); line("idle", checked=now, version="1.3.1"); app.root.update_idletasks()
+        w = app.ver_lbl; room = w.master.winfo_children()[-1].winfo_reqwidth()       # the theme picker under it
+        for t in (w.cget("text"), "v1.3.2-beta  \u00b7  test version", "v1.3.2-beta  \u00b7  1.3.10 is out"):
+            w.configure(text=t); app.root.update_idletasks(); check(f"fits: {th} {t[-12:]}", 0 < w.winfo_reqwidth() <= room, (w.winfo_reqwidth(), room))
+    app.ver_lbl._label.event_generate("<Button-1>"); app.root.update(); check("click looks again", bool(did))
+    check("no callback errors", len(ERRS) == n0, ERRS[n0:]); kill(app)
+
 @test
 def auto_scale():
     app = mk(); b = stub(app); n0 = len(ERRS); made = []

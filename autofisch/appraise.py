@@ -91,7 +91,8 @@ _RODS = tuple(plain(v[1]) for v in ROD_PRESETS.values() if v[1])
 def is_tool(name: str) -> bool:
     name = plain(name)
     return any(w in TOOLS or any(alike(w, t) > 0.8 for t in TOOLS if len(t) > 4) for w in name.split()) \
-        or any(len(r) > 3 and f" {r} " in f" {name} " for r in _RODS)
+        or any(len(r) > 3 and f" {r} " in f" {name} " for r in _RODS if r != "nevermoor") \
+        or name.endswith("nevermoor")         # a mutation too, but then the fish's name comes after it
 
 
 MONEY = (0.70, 0.93, 1.0, 1.0)                # your C$, bottom right (x0, y0, x1, y1)

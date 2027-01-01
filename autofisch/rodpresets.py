@@ -15,7 +15,7 @@ change them. Rods whose minigame is a different game altogether (Pinion's notes,
 harpoons, Lullaby's metronome, Astraeus, Olympian, Masterline, Glorp) keep their own profiles
 in fisch_macro.ROD_PROFILES. Rods here with a reel of their own: Lemonade Serenade (lemon.py),
 Fallen Divinity, Black Fairy, Apollo's Sunshot (skins.py), Requiem (skins.py, requiem.py), Bellona's Waraxe (waraxe.py), Stellarwave Melody
-(stellar.py), Oppressor (oppressor.py), D.R.E.D. (dred.py). Not supported: Tranquility Rod (4-lane rhythm game).
+(stellar.py), Oppressor (oppressor.py), D.R.E.D. (dred.py), Tryhard Rod (tryhard.py), MiguRod (migu.py). Not supported: Tranquility Rod (4-lane rhythm game).
 """
 from __future__ import annotations
 
@@ -61,6 +61,8 @@ ROD_PRESETS: Dict[str, RodPreset] = {
     "Stellarwave Melody": ("rod:stellarwave_melody", "stellarwave melody", 88, None,
                            "clicks the zodiac signs in order while it keeps the fish covered"),
     "D.R.E.D.": ("rod:dred", "d.r.e.d", 145, None, "two fish at once: keeps both on the bar"),
+    "Nevermoor": ("rod:nevermoor", "nevermoor", 120, 0.12,
+                  "reads its own ice reel; icicles fall by themselves (no key), keeps reeling through them"),
     "Oppressor": ("rod:oppressor", "oppressor", 300, 0.10,
                   "covers the landing spot and parries with a right click"),
     "Ancient Idol Rod": ("rod:ancient_idol", "ancient idol", 80, None,
@@ -79,12 +81,16 @@ ROD_PRESETS: Dict[str, RodPreset] = {
                          "bar shrinks on perfect catches: follows any width"),
     "Requiem": ("rod:requiem", "requiem", 120, 0.10,
                 "own green reel: slow even clicks (each one adds progress), never quick ones - those snap the line"),
+    "Tryhard Rod": ("rod:tryhard", "tryhard rod", 80, None,
+                    "reads its own dark red reel. Tiny bar: get Control from an enchant (Magnitude Might, Herculean)"),
+    "MiguRod": ("rod:migurod", "migurod", 427, None,
+                "reads its own bread reel and the bar the slashes cut; doesn't dodge them or press the counter key"),
     "Ruinous Oath": ("rod:ruinous_oath", "ruinous oath", 95, None,
                      "bar shrinks and turns red on perfect catches: follows it"),
 }
 
 # The bar of these gets smaller or bigger during the reel.
-RESIZES = ("rod:ruinous_oath", "rod:luminescent_oath", "rod:merlin", "rod:fabulous")
+RESIZES = ("rod:ruinous_oath", "rod:luminescent_oath", "rod:merlin", "rod:fabulous", "rod:migurod")
 
 # Search texts from v1.3 and older that also matched other rods: settings that still hold one get
 # the preset's full name instead.

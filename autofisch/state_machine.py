@@ -790,6 +790,8 @@ class FishingBot:
                         # End quickly (~0.35-0.45s) when BOTH fish & bar disappear cleanly;
                         # if fish is actively MOVING while a boss hides/blinks the bar, keep
                         # REELING alive up to 4.5s (static idle BG can never fake motion!).
+                        if roblox_rect:
+                            self.judge.peek(roblox_rect, now - last_seen_bar >= 0.1 or now - last_seen_fish >= 0.2)
                         bar_gone = (now - last_seen_bar) >= self.config.reel_end_grace_sec
                         fish_still_alive = (now - last_seen_fish) < 0.25
                         fish_moving_alive = fish_still_alive and ((now - last_fish_moved_t) < 1.50)
@@ -1027,6 +1029,7 @@ class FishingBot:
         finally:
             if not preview_only:
                 self._safe_release_inputs()
+            self.judge.peek((0, 0, 0, 0), False)
             self._count(self.judge.close())
             end_high_res_timer()
 

@@ -87,6 +87,16 @@ class AppConfig:
     timed_item: bool = False               # use a hotbar item (totem, sundial...) every N minutes
     timed_item_key: str = "3"
     timed_item_every_min: float = 15.0
+    totem_auto: bool = False               # keep an aurora going: see totems.py
+    totem_sundial: bool = True             # by day: use a Sundial Totem, else wait for the night
+    totem_sundial_key: str = ""            # hotbar slot 3-9 ("" = no Sundial: wait for the night)
+    totem_aurora_key: str = ""             # hotbar slot 3-9
+    recharge_key: str = ""                 # Enchant Relics in hotbar slot 3-9: see sovereign.py
+    recharge_max: int = 5
+    totem_aurora_pic: str = ""            # what the slot looks like, for small windows
+    totem_sundial_pic: str = ""
+    recharge_target: int = 95
+    totem_max: int = 3                     # Aurora Totems per session at most
     expected_bar_width: float = 0.0        # from the rod preset (0 = unknown)
     lower_graphics: bool = False           # Shift+F10 a few times when starting
     reel_fit: list = field(default_factory=list)    # auto scale: see fit.py (empty = the usual place)

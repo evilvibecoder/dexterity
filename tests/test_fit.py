@@ -1,6 +1,7 @@
 """Odd window shapes and auto scale: the reel moved, larger, smaller or wider than usual."""
 import os
 import sys
+import threading
 import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -115,6 +116,33 @@ def catching(W, H, odd=(1., 1., 0., 0.), fit=None):
     eq((s.fled, r.tel.catches), (0, s.won), "lost, caught")
 
 
+class SafeSim(OddSim):
+    """In real time; auto scale grabs from a thread of its own."""
+    def __init__(self, **kw):
+        self.busy = threading.RLock()
+        super().__init__(real=True, **kw)
+
+    def grab(self, *a):
+        with self.busy:
+            return super().grab(*a)
+
+    def update(self, t):
+        with self.busy:
+            super().update(t)
+
+
+def by_itself(W, H, odd):
+    """The reel sits elsewhere and nothing is set: the first ones are fitted and caught without a button."""
+    s = SafeSim(rect=(30, 20, W, H), shakes=2, odd=odd, lose_rate=.1)
+    r = Rig(s, detector_mode="auto", perfect_cast=False, wait_timeout_sec=6.0)
+    s.clock.perf_counter()                       # real time from here on
+    assert r.run(lambda q: s.won + s.fled >= 3, vmax=55, wall=70), f"stuck: {r.messages[-3:]}"
+    f = r.cfg.reel_fit
+    assert f and abs(f[4] - odd[0]) < .02 and abs(f[5] - odd[1]) < .05, f
+    assert s.won >= 2, (s.won, s.fled)
+    return f"{f[2:]} won {s.won} of 3"
+
+
 for _s in ((1920, 1080), (1366, 768), (1680, 1050), (1440, 1080), (1280, 1024), (1024, 768), (2560, 1080), (3440, 1440),
            (3840, 1080), (1100, 1000), (800, 600)):
     TESTS["shape_%dx%d" % _s] = lambda s=_s: shape(*s)
@@ -128,6 +156,8 @@ TESTS["rules"] = rules
 TESTS["catch_4_3"] = lambda: catching(1024, 768)
 TESTS["catch_ultrawide"] = lambda: catching(1720, 720)
 TESTS["catch_moved"] = lambda: catching(1280, 720, (.8, .8, 0, -.1), [1280, 720, .1, .857 - .1 - .8567 * .8, .8, .8])
+TESTS["auto_smaller"] = lambda: by_itself(1920, 1080, (.8, .8, 0, -.1))
+TESTS["auto_larger"] = lambda: by_itself(1280, 720, (1.25, 1.25, 0, -.05))
 
 if __name__ == "__main__":
     pick, bad = sys.argv[1:], 0

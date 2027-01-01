@@ -278,7 +278,7 @@ def ensure_roblox_cast_ready(roblox_rect: Optional[Tuple[int, int, int, int]]) -
         (rx + int(rw * 0.50), ry + int(rh * 0.52)),
         (rx + int(rw * 0.34), ry + int(rh * 0.52)),
         (rx + int(rw * 0.66), ry + int(rh * 0.52)),
-    ]
+    ] + [(rx + int(rw * fx), ry + int(rh * fy)) for fy in (0.19, 0.63, 0.40) for fx in (0.76, 0.24, 0.50)]
     safe_x, safe_y = candidates[0]
     for px, py in candidates:
         if _point_is_roblox(px, py):

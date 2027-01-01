@@ -25,6 +25,9 @@ FAIRY_MODE = "rod:black_fairy"
 APOLLO_MODE = "rod:apollo"
 REQUIEM_MODE = "rod:requiem"
 DRED_MODE = "rod:dred"
+NEVERMOOR_MODE = "rod:nevermoor"
+TRYHARD_MODE = "rod:tryhard"
+MIGU_MODE = "rod:migurod"
 TRACK_HALF = 0.202              # half the track / client width
 CY_MIN, CY_MAX = 0.77, 0.92     # middle of the track / client height
 
@@ -43,7 +46,10 @@ class _Skin:
     name = ""
     half = TRACK_HALF       # half the track / client width
     score = 0.0             # how clear the last bar was
+    least = 0.05            # the shortest bar / track
     flat = 9.0              # how even the filled part of its progress bar is
+    empty = 95.0            # the empty part is darker than this
+    below = (18, 108)       # it is somewhere here, px at 1080p under the bar
 
     def rows(self, I: np.ndarray, s: float) -> List[Tuple[int, int]]:
         """Rows (first, last) the bar may fill, best first."""
@@ -58,6 +64,11 @@ class _Skin:
     def sure(self, I, y0: int, y1: int, s: float, bar: Tuple[int, int]) -> bool:
         """First sight only: bar and track look the way they should, so this is no scenery."""
         return True
+
+    @staticmethod
+    def light(part: np.ndarray) -> np.ndarray:
+        """How much the progress bar shows up in it."""
+        return part.mean(axis=2)
 
     @staticmethod
     def parts(I, y0, y1, s, bar, reach=0.17):
@@ -511,8 +522,23 @@ def _dred() -> _Skin:
     return Dred()
 
 
+def _nevermoor() -> _Skin:
+    from .nevermoor import Nevermoor
+    return Nevermoor()
+
+
+def _tryhard() -> _Skin:
+    from .tryhard import Tryhard
+    return Tryhard()
+
+
+def _migu() -> _Skin:
+    from .migu import Migu
+    return Migu()
+
+
 SKINS = {DIVINITY_MODE: (Angel, Devil), FAIRY_MODE: (Fairy,), APOLLO_MODE: (Apollo,), REQUIEM_MODE: (Requiem,),
-         DRED_MODE: (_dred,)}
+         DRED_MODE: (_dred,), NEVERMOOR_MODE: (_nevermoor,), TRYHARD_MODE: (_tryhard,), MIGU_MODE: (_migu,)}
 
 
 class SkinVision(ReelVision):
@@ -547,16 +573,19 @@ class SkinVision(ReelVision):
 
     def _read_progress(self, img, cw: int, s: float, cx: float, y1: int) -> Optional[float]:
         """One sharp filled / empty step in a flat row under the track, the same on several rows."""
+        own = getattr(self._skin, "progress", None)
+        if own is not None:
+            return own(img, cx, cw, s, y1 - self._skin.HALF_H * s)
         half = 0.105 * cw
         x0, x1 = int(cx - half), int(cx + half)
         if x0 < 0 or x1 > img.shape[1]:
             return None
-        lo, hi = y1 + int(18 * s), min(img.shape[0], y1 + int(108 * s))
+        lo, hi = y1 + int(self._skin.below[0] * s), min(img.shape[0], y1 + int(self._skin.below[1] * s))
         if self._prog_dy is not None:
             lo, hi = max(lo, y1 + self._prog_dy - 1), min(hi, y1 + self._prog_dy + 2)
         if hi - lo < 2:
             return None
-        L = img[lo:hi, x0:x1].astype(np.float32).mean(axis=2)
+        L = self._skin.light(img[lo:hi, x0:x1].astype(np.float32))
         n = L.shape[1]
         c1, c2 = np.cumsum(L, axis=1), np.cumsum(L * L, axis=1)
         i = np.arange(3, n - 3)
@@ -565,7 +594,7 @@ class SkinVision(ReelVision):
         sse = c2[:, -1:] - na * ma * ma - nb * mb * mb
         k = np.argmin(sse, axis=1)
         r = np.arange(len(k))
-        ok = (np.sqrt(np.maximum(sse[r, k], 0) / n) < self._skin.flat) & (ma[r, k] - mb[r, k] > 28) & (mb[r, k] < 95)
+        ok = (np.sqrt(np.maximum(sse[r, k], 0) / n) < self._skin.flat) & (ma[r, k] - mb[r, k] > 28) & (mb[r, k] < self._skin.empty)
         best = None
         for a, b in _runs(ok, 0):
             q = k[a:b + 1]
@@ -638,7 +667,7 @@ class SkinVision(ReelVision):
             if bar is not None:
                 break
         n = I.shape[1]
-        if bar is None or not 0.05 * n <= bar[1] - bar[0] <= 0.95 * n:
+        if bar is None or not skin.least * n <= bar[1] - bar[0] <= 0.95 * n:
             bar = None
             if not locked or self._bar is None or self._rows is None or self._blind >= self.COAST:
                 return None

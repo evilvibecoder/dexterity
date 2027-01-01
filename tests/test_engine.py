@@ -838,19 +838,23 @@ def capture_errors_casting():
 def relock_slide_in_and_flash():
     """The minigame slides into place and flashes: the strict detector swaps with its spare when
     SteadyReel can't help, and with SteadyReel the readings stay just as right."""
-    need = E.SteadyReel.NEED
+    from autofisch import vision as V
+    need, small = E.SteadyReel.NEED, V.SMALL_W
     E.SteadyReel.NEED = 10 ** 9
+    V.SMALL_W = 0                               # the look at the doubled picture would help it, too
+    small_h, V.SMALL_H = V.SMALL_H, 0
     try:
-        n = _slide_and_flash()
+        n = _slide_and_flash(rect=(0, 0, 1280, 720))
     finally:
         E.SteadyReel.NEED = need
+        V.SMALL_W, V.SMALL_H = small, small_h
     assert n >= 2, "the spare detector was never used"
     _slide_and_flash()
     return f"{n} detectors used without SteadyReel"
 
 
-def _slide_and_flash():
-    s = quick(slide_in=0.6, win_rate=0.35, shakes=1)
+def _slide_and_flash(**kw):
+    s = quick(slide_in=0.6, win_rate=0.35, shakes=1, **kw)
     s.flash = lambda t: s.phase == "reel" and 1.0 < t - s.phase_t < 1.3
     r = Rig(s)
     swaps = []

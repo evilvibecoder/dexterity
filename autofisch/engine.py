@@ -48,6 +48,7 @@ from .waraxe import WAR_MODE, TwinReel
 from .castmeter import CastMeter
 from .steady import SteadyReel
 from .hotbar import band_region, equipped_slot
+from .totems import TotemRunner
 from .pinion import CLICK_LAG, NoteTracker, PinionVision
 from .win32_utils import (
     NAV_KEY_MAP,
@@ -225,19 +226,25 @@ class FischEngine:
             return self._telemetry.catches
 
     def _find_scale(self) -> None:
-        """Bites, but never a reel: maybe this game shows it in another place or size. Look for it."""
-        if self._scales >= 2 or (self._scaler is not None and self._scaler.is_alive()):
+        """A bite, but no reel: maybe this game shows it in another place or size. Look for it."""
+        if self._scales >= 5 or (self._scaler is not None and self._scaler.is_alive()):
             return
         self._scales += 1
 
         def done(fit, _text):
-            if fit is None or self._stop.is_set():
+            if fit is None or self._stop.is_set() or self._telemetry.state == BotState.REELING:
                 return
             fit = [] if fit[2:] == [0.0, 0.0, 1.0, 1.0] else fit
             if fit != self.config.reel_fit:
                 self.config.reel_fit = self.new_fit = fit
         self._scaler = AutoScale(find_roblox_client_rect, done, lambda _t: None, secs=60.0)
         self._scaler.start()
+
+    @property
+    def _fitting(self) -> bool:
+        """Auto scale is looking at something that may be the reel right now: don't cast over it."""
+        s = self._scaler
+        return s is not None and s.is_alive() and s.close
 
     def _hold(self, on: bool) -> None:
         if on and not self._mouse_is_down:
@@ -450,6 +457,7 @@ class FischEngine:
             self._set(message=f"Error: {e}")
         finally:
             self._release_all()
+            self.judge.peek((0, 0, 0, 0), False)
             self._count(self.judge.close())
             end_high_res_timer()
             self._set(state=BotState.STOPPED, holding_mouse=False)
@@ -487,6 +495,9 @@ class FischEngine:
         spare_on, spare_ok = False, False       # it reads this reel; it has read a whole one
         seen_w: Optional[float] = None          # bar size of the last whole reel
         unseen = 0                              # bites in a row without a reel in sight
+        reel_read = False                       # the last bite's reel was read: it is where it is looked for
+        # rods with a reel of their own: auto scale knows only the plain one
+        fit_auto = type(vision) is ReelVision and twin is None
         self._scales = 0
         reel_w = 0.0
         checked = preview                       # looked for a reel that is on already at the start
@@ -500,6 +511,7 @@ class FischEngine:
         dry_casts = 0
         recast_msg = "Recasting..."
         item_t = -1e9
+        self.totems = totems = TotemRunner(cfg) if getattr(cfg, "totem_auto", False) else None
         prepped = False
         strict_w: Optional[float] = None       # last bar width the strict detector saw
         strict_cols = None                      # last track columns the strict detector saw
@@ -631,6 +643,17 @@ class FischEngine:
                     self._use_timed_item(sct, rect)
                     if self._stop.is_set():
                         break
+            if state == BotState.CASTING and totems is not None:
+                t = time.perf_counter()
+                totems.step(self, sct, rect)
+                if self._stop.is_set():
+                    break
+                if time.perf_counter() - t > 0.3 and self._reel_showing(sct, rect, every=True):
+                    vision.reset()                                 # a fish bit meanwhile: reel, don't cast
+                    state, state_t = BotState.WAITING, time.perf_counter()
+                    peek_t = state_t
+                    confirm, no_meter, line_out = 0, False, True
+                    continue
             ua = int(getattr(cfg, "unstick_after", 0) or 0)
             if state == BotState.CASTING and ua and dry_casts >= ua:
                 dry_casts = 0
@@ -937,6 +960,8 @@ class FischEngine:
                         steady = SteadyReel()
                     reel_w = bw
                     peek_t = None
+                    if self._scaler is not None:
+                        self._scaler.stop()
                     self._exit_nav()
                     ensure_roblox_cast_ready(rect)
                     mouse_up()
@@ -977,6 +1002,7 @@ class FischEngine:
                     peek_t = None                         # it wasn't a reel: start as usual
                     state, state_t = BotState.CASTING, now
                     continue
+                latest = float(cfg.wait_timeout_sec) + 8.0
                 mode = cfg.auto_shake_mode
                 if mode == "enter":
                     if elapsed >= 0.45 and now - last_shake_tap >= cfg.shake_interval_sec:
@@ -1018,12 +1044,18 @@ class FischEngine:
                                 shake_last_t = now
                     except Exception:
                         pass
+                # first reel, or the last one was not seen: when the usual place stays empty, look for it at once
+                if fit_auto and not reel_read and confirm == 0 and elapsed >= 1.0 and (
+                        now - shake_last_t >= 0.8 if shake_seen_t is not None else elapsed >= 4.0):
+                    self._find_scale()
+                fitting = self._fitting and elapsed < latest
                 if shake_seen_t is not None and now - shake_last_t >= self.SHAKE_GONE_RECAST \
-                        and not vr.present:
+                        and not vr.present and not fitting:
                     self._exit_nav()
                     recast_msg = "Instant catch / no minigame - recasting"
                     unseen += 1
-                    if unseen >= 2 and twin is None:
+                    reel_read = False
+                    if unseen >= 2 and fit_auto:
                         self._find_scale()
                     dry_casts = 0                     # the rod is out and working
                     state, state_t = BotState.RECAST_DELAY, now
@@ -1043,10 +1075,11 @@ class FischEngine:
                     continue
 
                 timeout = float(cfg.wait_timeout_sec)
-                if elapsed >= timeout:
+                if elapsed >= timeout and not fitting:
                     self._exit_nav()
                     self._set(message="No bite - recasting")
                     dry_casts += 1
+                    reel_read = False
                     state, state_t = BotState.CASTING, now
                     continue
                 self._set(state=state, fps=fps, roblox_found=True, detection=det,
@@ -1062,6 +1095,7 @@ class FischEngine:
                 if vr.present:
                     last_seen = now
                 gone = now - last_seen
+                self.judge.peek(rect, gone >= 0.1)
                 lost_after = self.LOST_AFTER
                 if progress is not None and 0.35 <= progress < 0.95:
                     lost_after = 1.4                  # mid-reel: a flash, not the end
@@ -1087,7 +1121,7 @@ class FischEngine:
                         if caught is False else "Reel over - recasting"
                     state, state_t = BotState.RECAST_DELAY, now
                     if dur >= 1.0:
-                        seen_w = reel_w
+                        seen_w, reel_read = reel_w, True
                     if spare_on:                          # the preset's own reel may come next
                         spare_ok, spare_on = spare_ok or dur >= 1.0, False
                         pinion, lemon, lull, stellar = own_only

@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 import numpy as np
+from PIL import Image
 
 from .detector import DetectionResult
 
@@ -46,14 +47,17 @@ CLEAR_BAR = 110             # bar this much brighter than the track: clear enoug
 # Where to look, relative to the game window (generous on purpose).
 SEARCH_X0, SEARCH_X1 = 0.24, 0.76
 SEARCH_Y0, SEARCH_Y1 = 0.66, 0.97
+SMALL_W, SMALL_H = 1500, 860    # game windows below this: what can't be read is looked at again twice as large
 PILL_CY_MIN, PILL_CY_MAX = 0.70, 0.93   # pill centre / client height (seen: 0.79 - 0.86)
 
 
 def track_ratios(client_w: int, client_h: int) -> Tuple[float, ...]:
     """Track width / pill height to expect, likeliest first. The track grows with the window's width,
-    the marker with its height: in 16:9 that is the usual ratio, in 4:3 or ultrawide windows it isn't."""
+    the marker with its height: a maximized window has the usual ratio, full screen is 5 % off, 4:3 and
+    ultrawide are far off."""
     r = TRACK_W * client_w / (0.0585 * max(1, client_h))
-    return (TRACK_W_PER_PILL,) if abs(r / TRACK_W_PER_PILL - 1) < 0.08 else (r, TRACK_W_PER_PILL)
+    off = 0.0 if (client_w, client_h) == (1920, 1080) else abs(r / TRACK_W_PER_PILL - 1)    # 1080p stays as in 1.3.1
+    return (TRACK_W_PER_PILL,) if off < 0.03 else (TRACK_W_PER_PILL, r) if off < 0.08 else (r, TRACK_W_PER_PILL)
 
 
 @dataclass
@@ -312,9 +316,13 @@ class ReelVision:
     def __init__(self, require_dark: bool = True, ratios: Optional[Tuple[float, ...]] = None) -> None:
         self.ratios = ratios                   # track width / marker height to try (auto scale)
         self.require_dark = require_dark       # Pinion's Aria has a light track
+        self._big: Optional["ReelVision"] = None        # reads the doubled picture of a small window
         self.reset()
 
     def reset(self) -> None:
+        self._rest = 0                         # frames until the next look at the doubled picture
+        if self._big is not None:
+            self._big.reset()
         self._lock_rows: Optional[Tuple[int, int]] = None    # pill rows while locked
         self._lock_cols: Optional[Tuple[int, int]] = None    # track cols while locked
         self._last_pill_cx: Optional[float] = None
@@ -347,6 +355,29 @@ class ReelVision:
     def analyze(self, img: np.ndarray, client_w: int, client_h: int,
                 region_x: int, row_off: int = 0) -> VisionResult:
         """img = RGB uint8 capture of search_region(); region_x = its left edge in client px."""
+        r = self._plain_look(img, client_w, client_h, region_x, row_off)
+        if r.present or (client_w >= SMALL_W and client_h >= SMALL_H) or min(img.shape[:2]) < 8:
+            return r
+        # Small window: the marker is only 4 - 6 px wide and blurred, too thin for the tests above.
+        # That look is slow, so while there is nothing to see it is done every third time only.
+        if self._rest > 0:
+            self._rest -= 1
+            return r
+        if self._big is None:
+            self._big = ReelVision(self.require_dark, self.ratios)
+        big = np.asarray(Image.fromarray(img).resize((2 * img.shape[1], 2 * img.shape[0]), Image.BILINEAR))
+        b = self._big._plain_look(big, 2 * client_w, 2 * client_h, 2 * region_x, 2 * row_off)
+        if not b.present:
+            self._rest = 2
+            return r
+        p = b.pill
+        b.pill = Pill(p.x0 // 2, p.x1 // 2, p.top // 2, p.bot // 2, p.color, p.score)
+        b.track_rows, b.track_cols, b.bar_px = (tuple(v // 2 for v in q) for q in (b.track_rows, b.track_cols, b.bar_px))
+        self.hold(b, row_off)
+        self._lock_rows, self._lock_cols = (b.pill.top + row_off, b.pill.bot + row_off), b.track_cols
+        return b
+
+    def _plain_look(self, img: np.ndarray, client_w: int, client_h: int, region_x: int, row_off: int) -> VisionResult:
         h, w = img.shape[:2]
         center_x = client_w / 2.0 - region_x                 # window centre in ROI coords
         self._client_h = client_h
@@ -377,8 +408,10 @@ class ReelVision:
             if self._ratio:
                 r = self._try_pill(img, p, center_x, self._ratio)
             else:
-                got = [(self._try_pill(img, p, center_x, q), q) for q in self.ratios or track_ratios(client_w, client_h)]
-                r, ratio = max(got, key=lambda g: (g[0].present, g[0].ends_seen))
+                qs = self.ratios or track_ratios(client_w, client_h)
+                got = [(self._try_pill(img, p, center_x, q), q) for q in qs]
+                close = len(qs) == 2 and qs[0] == TRACK_W_PER_PILL       # the other one only if its ends are really there
+                r, ratio = max(got, key=lambda g: (g[0].present, g[0].ends_seen >= 999 if close else g[0].ends_seen))
                 if r.present and (r.ends_seen >= 999 or len(got) == 1):
                     self._ratio = ratio
             if r.present:

@@ -284,6 +284,51 @@ TESTS["catch_custom_full_hd"] = lambda: catch_custom((0, 0, 1920, 1080))
 TESTS["bad_settings"] = bad_settings
 TESTS["judge"] = judge
 
+
+def short_text():
+    """The real thread: the text shows as soon as the bar is gone and is away before the reel counts as over."""
+    from autofisch import engine
+    class Shot:
+        height, width = 20, 20
+        def __init__(self, v):
+            self.bgra = bytes([v]) * 1600
+    class Screen:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def grab(self, box): return Shot(1 if t0 <= time.perf_counter() < t0 + 1.2 else 0)
+    class Mss:
+        mss = Screen
+    def slow(img, k):                                  # a slow PC
+        time.sleep(.25)
+        return [Line("You just caught a Big Cod" if img[0, 0, 0] else "Click! Hold anywhere!", 0, 0, 1, 1)]
+    real, engine.mss = engine.mss, Mss
+    try:
+        def fish(text_in, first):
+            nonlocal t0
+            t0 = time.perf_counter() + text_in
+            j.peek((0, 0, 1280, 720), True)
+            time.sleep(1.4)
+            tot = np.array(j.open((0, 0, 1280, 720), first))
+            end = time.time() + 12
+            while j._watch is not None and time.time() < end:
+                time.sleep(.05)
+                tot = tot + j.poll()
+            return tuple(int(q) for q in tot)
+        t0, j = 0, catchtext.CatchJudge(slow)
+        j.trust = True
+        eq(fish(.1, False), (1, 0), "gone before the reel was over")
+        eq(fish(-9, True), (0, 1), "no text at all")
+        j.peek((0, 0, 1280, 720), True)                # only a flash: the bar is back
+        early = j._early
+        j.peek((0, 0, 1280, 720), False)
+        early.join(1)
+        eq((early.is_alive(), j._early), (False, None), "flash")
+    finally:
+        engine.mss = real
+
+
+TESTS["short_text"] = short_text
+
 if __name__ == "__main__":
     pick, bad = sys.argv[1:], 0
     for name, fn in TESTS.items():
