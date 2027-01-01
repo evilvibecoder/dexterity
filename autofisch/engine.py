@@ -143,6 +143,7 @@ class FischEngine:
         self._wait_saved = 0
         self._cast_saved = 0
         self.judge = CatchJudge()               # was it really caught? see catchtext.py
+        self._reel = None                       # the reel that is going on: see _on_hook
         self._scaler: Optional[AutoScale] = None
         self._scales = 0
         self.new_fit = None                     # auto scale found the reel elsewhere: for the window to save
@@ -181,6 +182,8 @@ class FischEngine:
                 self._set(message="Still stopping - try again in a moment")
                 return
             self._stale = None
+        self.judge.settle()
+        self._reel = None
         self._debug_saved = 0
         self._wait_saved = 0
         self._cast_saved = 0
@@ -224,6 +227,14 @@ class FischEngine:
             self._telemetry.catches = max(0, self._telemetry.catches + change[0])
             self._telemetry.lost = max(0, self._telemetry.lost + change[1])
             return self._telemetry.catches
+
+    def _on_hook(self):
+        """(window, progress) of the reel that was still going when the loop ended."""
+        r, self._reel = self._reel, None
+        if r is None or r[2] - r[1] < 0.6:
+            return None
+        rect, _start, seen, hist = r
+        return rect, max([p for t, p in hist if t >= seen - 1.0], default=0.0)
 
     def _find_scale(self) -> None:
         """A bite, but no reel: maybe this game shows it in another place or size. Look for it."""
@@ -457,8 +468,7 @@ class FischEngine:
             self._set(message=f"Error: {e}")
         finally:
             self._release_all()
-            self.judge.peek((0, 0, 0, 0), False)
-            self._count(self.judge.close())
+            self.judge.finish(self._count, self._on_hook())
             end_high_res_timer()
             self._set(state=BotState.STOPPED, holding_mouse=False)
 
@@ -534,6 +544,7 @@ class FischEngine:
         confirm = 0
         last_seen = 0.0
         reel_start = 0.0
+        back_t, back_p, low = 0.0, 0.0, 0       # the bar was away: since when it's back, progress before, low readings
         last_shake_tap = 0.0
         shake_check_t = 0.0
         shake_seen_t: Optional[float] = None
@@ -974,6 +985,7 @@ class FischEngine:
                     notes.caught, notes.missed = nc, nm
                     state, state_t = BotState.REELING, now
                     reel_start = last_seen = now
+                    back_t, back_p, low = now, 0.0, 0
                     last_loop_t = None
                     prog_f = None
                     strip_top = None
@@ -1093,8 +1105,23 @@ class FischEngine:
                 if self._right_is_down and time.perf_counter() - parry_t > 0.03:
                     self._hold_right(False)
                 if vr.present:
+                    if now - last_seen >= 0.2:            # back after a while: still the same reel?
+                        back_t, low = now, 0
+                        back_p = max([p for t, p in prog_hist if last_seen - 1.0 <= t <= last_seen], default=0.0)
                     last_seen = now
+                    if back_p >= 0.6 and now - back_t < 1.5 and progress is not None:
+                        low = low + 1 if prog_hist and prog_hist[-1][0] == now \
+                            and progress <= min(0.4, back_p - 0.4) else 0
+                        if low >= 4:                      # nearly full, now nearly empty: the next fish
+                            self._count(self.judge.next_up())
+                            self._write_csv(csv_rows)
+                            csv_rows = []
+                            prog_hist.clear()
+                            harpoon.reset()
+                            squeeze.reset()
+                            reel_start, back_p = back_t, 0.0
                 gone = now - last_seen
+                self._reel = (rect, reel_start, last_seen, prog_hist)
                 self.judge.peek(rect, gone >= 0.1)
                 lost_after = self.LOST_AFTER
                 if progress is not None and 0.35 <= progress < 0.95:
@@ -1104,6 +1131,7 @@ class FischEngine:
                 if gone >= lost_after or now - reel_start > self.MAX_REEL:
                     self._hold(False)
                     self._hold_right(False)
+                    self._reel = None
                     dur = last_seen - reel_start
                     recent = [pp for tt, pp in prog_hist if tt >= last_seen - 1.0]
                     best_p = max(recent) if recent else progress

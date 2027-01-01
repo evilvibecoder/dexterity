@@ -104,7 +104,7 @@ Auto Angler (the Angler tab)
   Does the Angler's fish quests one after another with fish that are already in your bag.
   Stand right next to an Angler so that "E Talk" shows, then press Start. F7 stops it.
   Only plain fish are handed in unless you allow special ones (shiny, big, mutated). It stops
-  and names the fish when you don't have it. Needs Windows' own text reader (English).
+  and names the fish when you don't have it. A Candy Cane Carp is no Carp. Needs Windows' own text reader (English).
 
 Auto Appraise (Appraise Anywhere gamepass)
   The Auto Appraise tab. Open your inventory with the fish selected, then point out the

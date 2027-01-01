@@ -3296,7 +3296,11 @@ class App:
         self.preview = False
         self.root.attributes("-topmost", self.ui["topmost"])
 
-    def _send_summary(self):
+    def _send_summary(self, tries=0):
+        judge = getattr(self.bot, "judge", None)
+        if judge is not None and judge.counting and not self.starting and tries < 40:    # the last fish may still come in
+            self.root.after(200, lambda: self._send_summary(tries + 1))
+            return
         if self.ui.get("webhook_url"):
             try:
                 self.send_webhook(self._webhook_summary(self.bot.get_telemetry(), "Session ended"))

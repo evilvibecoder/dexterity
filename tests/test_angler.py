@@ -175,6 +175,19 @@ a, g, why = play(Turns(["Shiny Snook", "Snook"], ["Snook"]), count=1, special=Tr
 check("one row: no scrolling, the plain one goes first", g.given == ["Snook"] and g.turns == 0, (why, g.given, g.turns))
 a, g, why = play(Turns(["Shiny Snook"] * 60 + ["Snook"], ["Snook"]), count=1, special=True)
 check("long list: still scrolls to the plain one", g.given == ["Snook"] and g.turns > 0, (why, g.given, g.turns))
+a, g, why = play(Turns(["Shiny Snook"] * 5 + ["Golden Cave Snook"] * 60, ["Snook"]), count=1, special=True)
+check("special one further up, other fish after it", g.given == ["Shiny Snook"], (why, g.given))
+for sp in (False, True):
+    a, g, why = play(Game(["Candy Cane Carp"] * 6, ["Carp"]), count=1, special=sp)
+    check(f"Candy Cane Carp is no Carp (special {sp})", not g.given and g.held is None and "Candy Cane Carp is another fish" in why and "you have no Carp" in why, (why, g.given, g.held))
+    a, g, why = play(Game(["Candy Cane Carp"] * 6 + ["Carp"], ["Carp"]), count=1, special=sp)
+    check(f"the real Carp between them (special {sp})", g.given == ["Carp"], (why, g.given))
+a, g, why = play(Game(["Candy Cane Carp", "Shiny Albino Carp"], ["Carp"]), count=1, special=True)
+check("a special Carp next to them", g.given == ["Shiny Albino Carp"], (why, g.given))
+for t, w in (("Candy Cane", False), ("cand9 cane", False), ("Shiny", True), ("Shlny Albino", True), ("Jingle Bell", True), ("Candy", True), ("Golden Cave", False), ("Great White", False), ("", True)):
+    check(f"only tags: {t}", A.tags_only(t) is w)
+for t, w in (("Carp", "plain"), ("Candy Cane Carp", "other"), ("@andy Cane Carp", "other"), ("Shiny Carp", "special"), ("Trout", "")):
+    check(f"in hand: {t}", A.AutoAngler._held([Line(t, 900, 700, 160, 24)], "Carp") == w, A.AutoAngler._held([Line(t, 900, 700, 160, 24)], "Carp"))
 a, g, why = play(Game(["Snook"], ["Snook"], wrong=True))
 check("wrong fish in hand: nothing given", not g.given and "nothing was handed in" in why, (why, g.given))
 many = ["Naughty Trout", "Brown Trout", "Shiny Trout"] * 40

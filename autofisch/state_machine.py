@@ -114,6 +114,7 @@ class FishingBot:
     def start(self, preview_only: bool = False) -> None:
         if self.is_running:
             self.stop()
+        self.judge.settle()
         # Recreate detector in case user changed detector_mode in settings
         self._detector = create_detector(self.config.detector_mode)
         self._mode = "preview" if preview_only else "auto"
@@ -384,6 +385,7 @@ class FishingBot:
         self._controller.reset()
 
         state = BotState.PREVIEW if preview_only else BotState.CASTING
+        hook_rect = None                         # the game window while reeling
         state_entered = time.perf_counter()
         last_seen_bar = 0.0
         last_seen_fish = 0.0
@@ -791,6 +793,7 @@ class FishingBot:
                         # if fish is actively MOVING while a boss hides/blinks the bar, keep
                         # REELING alive up to 4.5s (static idle BG can never fake motion!).
                         if roblox_rect:
+                            hook_rect = roblox_rect
                             self.judge.peek(roblox_rect, now - last_seen_bar >= 0.1 or now - last_seen_fish >= 0.2)
                         bar_gone = (now - last_seen_bar) >= self.config.reel_end_grace_sec
                         fish_still_alive = (now - last_seen_fish) < 0.25
@@ -1029,8 +1032,9 @@ class FishingBot:
         finally:
             if not preview_only:
                 self._safe_release_inputs()
-            self.judge.peek((0, 0, 0, 0), False)
-            self._count(self.judge.close())
+            # stopped with a fish on: the game may still say it was caught
+            on = not preview_only and state == BotState.REELING and hook_rect is not None
+            self.judge.finish(self._count, (hook_rect, 0.0) if on else None)
             end_high_res_timer()
 
     def _lullaby_real(self, det: DetectionResult, last_ang: Optional[float]):

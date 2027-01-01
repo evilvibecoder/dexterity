@@ -162,6 +162,20 @@ class Fish:
     pos: Tuple[int, int]
     text: str
     plain: bool                           # nothing but the name on it
+    other: bool = False                   # another fish whose name ends the same: Candy Cane Carp isn't a Carp
+
+
+def tags_only(words: str) -> bool:
+    """Is this nothing but tags ("Shiny Albino")? "Candy" is one, but "Candy Cane" isn't."""
+    w = plain(words).split()
+    ok = [True] + [False] * len(w)
+    for i in range(len(w)):
+        for k in (1, 2, 3):
+            if ok[i] and i + k <= len(w):
+                part = " ".join(w[i:i + k])
+                got = find(part, KNOWN)
+                ok[i + k] |= got is not None and alike(got, part) >= (0.8 if len(part) > 4 else 1)     # "Cave" isn't "Mace"
+    return ok[-1]
 
 
 def scrolled(lines: List[Line], bag: Bag) -> Optional[float]:
@@ -221,7 +235,8 @@ def fish_in(lines: List[Line], bag: Bag, name: str) -> List[Fish]:
             # fish has its name exactly in the middle.
             mid = (min(l.y for l in words) + max(l.y + l.h for l in words)) / 2
             only = len(text.split()) == len(want.split()) and alike(text, want) >= 0.85
-            out.append(Fish((cx, cy), text, only and abs(mid - cy) < 4.5 * bag.u))
+            extra = " ".join(text.split()[:-len(want.split())])
+            out.append(Fish((cx, cy), text, only and abs(mid - cy) < 4.5 * bag.u, bool(extra) and not tags_only(extra)))
     return out
 
 
@@ -521,15 +536,8 @@ class AutoAngler:
         """Hold the wanted fish. False: none in the bag that may be used."""
         bag = self._open_bag()
         self._search(bag, name)
-        special, before, unread = "", None, False
-        for _ in range(12):                         # the list stays where it was scrolled to: go to the top
-            lines, now = self._page(bag)
-            short = 0 < len(now) <= 8 and stacks(lines, bag) == len(now)      # one row: nothing to scroll
-            if short or now == before:
-                break
-            before = now
-            self._wheel(bag, 10)
-        before = None
+        special, other, unread = "", "", False
+        short, before = self._to_top(bag), None
         for _page in range(80):
             lines, now = self._page(bag)
             total = stacks(lines, bag)
@@ -541,27 +549,51 @@ class AutoAngler:
                 found = fish_in(more, bag, name)
             if bag.u < 0.85 and any(f.plain for f in found):      # tiny: a hidden tag moves the name by 4 px only
                 found = self._agreed(found, bag, name)
-            if found and not special:
-                special = found[-1].text.title()
             unread = unread or (total != 0 and not found)
-            good = [f for f in found if f.plain]
+            mine = [f for f in found if not f.other]
+            special = special or (mine[-1].text.title() if mine else "")
+            other = other or next((f.text.title() for f in found if f.other), "")
+            good = [f for f in mine if f.plain]
             if good:
                 return self._take(good[-1], name)   # sorted by weight: the lightest one here
             if short or now == before:              # end of the list
                 break
             before = now
             self._wheel(bag, -1)
-        if self.special and found:
-            return self._take(found[-1], name)
-        self._only_special = special
-        self._unread = unread and not special
+        if self.special and special and not mine:   # it was further up
+            self._to_top(bag)
+            before = None
+            for _page in range(80):
+                lines, now = self._page(bag)
+                mine = [f for f in fish_in(lines, bag, name) if not f.other]
+                if mine or now == before:
+                    break
+                before = now
+                self._wheel(bag, -1)
+        if self.special and mine:
+            return self._take(mine[-1], name)
+        self._only_special, self._other = special, other
+        self._unread = unread and not special and not other
+        return False
+
+    def _to_top(self, bag: Bag) -> bool:
+        """The list stays where it was scrolled to: go to the top. True: one row, nothing to scroll."""
+        before = None
+        for _ in range(12):
+            lines, now = self._page(bag)
+            if 0 < len(now) <= 8 and stacks(lines, bag) == len(now):
+                return True
+            if now == before:
+                break
+            before = now
+            self._wheel(bag, 10)
         return False
 
     def _agreed(self, found: List[Fish], bag: Bag, name: str) -> List[Fish]:
         """In a tiny bag a fish only counts as plain when two enlarged pictures say so too."""
         more = [fish_in(self._look(*self._bag_box(), size=size), bag, name) for size in (3.0, 4.0)]
         near = lambda f, g: max(abs(f.pos[0] - g.pos[0]), abs(f.pos[1] - g.pos[1])) < 0.4 * PITCH * bag.u
-        return [Fish(f.pos, f.text, f.plain and all(any(near(f, g) and g.plain for g in m) for m in more)) for f in found]
+        return [Fish(f.pos, f.text, f.plain and all(any(near(f, g) and g.plain for g in m) for m in more), f.other) for f in found]
 
     def _page(self, bag: Bag):
         """What the list shows once it stands still, and a short form of it for comparing."""
@@ -590,6 +622,9 @@ class AutoAngler:
             self._click(fish.pos)
             self._sleep(0.6)
             held = self._holding(name)
+            if held == "other":
+                self._click(fish.pos)               # put it away again
+                raise Halt(f"that wasn't a {name} but another fish, so it was put back")
             if held == "special" and not self.special:
                 self._click(fish.pos)               # put it away again
                 raise Halt(f"that {name} turned out to be a special one, so it was put back")
@@ -598,7 +633,7 @@ class AutoAngler:
         raise Halt(f"can't see the {name} in your hand, so nothing was handed in")
 
     def _holding(self, name: str) -> str:
-        """"plain", "special" or "": the name of the held fish floats over the character, a
+        """"plain", "special", "other" (another fish) or "": the name of the held fish floats over the character, a
         special fish has its tag on a line of its own between the player's name and the fish's.
         One reading can miss that line, so "plain" needs a few more that don't see it either."""
         box = self._middle(0.36, 0.40, 0.64, 0.66, 330)
@@ -622,8 +657,8 @@ class AutoAngler:
                 over = [l for l in lines if len(plain(l.text)) >= 3 and 0.5 * ln.h < ln.center[1] - l.center[1] < 3.2 * ln.h]
                 tag = any(find(l.text, KNOWN) for l in over if "@" not in l.text and "(" not in l.text)
                 return "special" if tag or len({round(l.center[1] / max(8, ln.h)) for l in over}) >= 2 else "plain"
-            if got.endswith(" " + plain(name)):
-                return "special"
+            if got.endswith(" " + plain(name)) or alike(" ".join(got.split()[-len(plain(name).split()):]), name) >= 0.8:
+                return "special" if tags_only(" ".join(got.split()[:-len(plain(name).split())])) else "other"
         return ""
 
     # ---- the loop
@@ -714,6 +749,9 @@ class AutoAngler:
         if self._unread:
             return Halt(f"couldn't read the {name} in your bag. Press Start to try again")
         where = f" from {self.place}" if self.place else ""
+        if self._other and not self._only_special:
+            return Halt(f"you have no {name}: {self._other} is another fish. Catch a {name}{where}, "
+                        "then press Start again: the quest stays open")
         return Halt(f"your {name} is a special one ({self._only_special}), so it was kept. "
                     "Turn on \"Also hand in special fish\" to use it" if self._only_special
                     else f"you have no {name}. Catch one{where}, then press Start again: the quest stays open")
@@ -721,7 +759,7 @@ class AutoAngler:
     def _hand_in(self, name: str, first: bool = False) -> bool:
         """False: a new quest's fish wasn't found (first=True only)."""
         self.message = f"Looking for {name} in your bag"
-        self._only_special, self._unread = "", False
+        self._only_special, self._other, self._unread = "", "", False
         found = self._pick(name)
         self._close_bag()
         if not found:

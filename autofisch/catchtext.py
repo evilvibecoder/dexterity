@@ -23,17 +23,19 @@ CAUGHT = re.compile(r"\bjust ?c ?[a-z0-9]{0,2} ?ug[a-z0-9]{0,2}\b")
 Rect = Tuple[int, int, int, int]
 
 
-def says_caught(lines) -> bool:
-    return any(CAUGHT.search(plain(ln.text)) for ln in lines)
+def says_caught(lines, need: int = 1) -> bool:
+    """need=2: the text of the fish before is still up, so it takes two of them."""
+    return sum(len(CAUGHT.findall(plain(ln.text))) for ln in lines) >= need
 
 
 class CatchText(threading.Thread):
     """Takes pictures of that place for a few seconds and reads them in order, so a slow reader misses nothing.
     go=False: only pictures for now, reading starts with go()."""
 
-    def __init__(self, rect: Rect, secs: float = 4.0, reader: Optional[Callable] = None, go: bool = True) -> None:
+    def __init__(self, rect: Rect, secs: float = 4.0, reader: Optional[Callable] = None, go: bool = True,
+                 need: int = 1) -> None:
         super().__init__(daemon=True)
-        self.rect, self.secs, self.reader = rect, secs, reader or read
+        self.rect, self.secs, self.reader, self.need = rect, secs, reader or read, need
         self.seen, self.looks, self.failed = False, 0, False
         self._halt, self._go = threading.Event(), threading.Event()
         self._shots, self._filmed = deque(), False
@@ -82,7 +84,7 @@ class CatchText(threading.Thread):
                     self._halt.wait(0.03)
                     continue
                 img = self._shots.popleft()
-                if says_caught(self.reader(img, 2 if self.rect[3] < 1000 else 1)):
+                if says_caught(self.reader(img, 2 if self.rect[3] < 1000 else 1), self.need):
                     self.seen = True
                     return
                 self.looks += 1
@@ -96,6 +98,9 @@ class CatchText(threading.Thread):
 class CatchJudge:
     """open() at the end of a reel, poll() now and then; both return the change of (caught, got away)."""
 
+    AFTER = 3.0                                  # s to look for the text after Stop
+    STAYS = 12.0                                 # s the text of a fish can stay up
+
     def __init__(self, reader: Optional[Callable] = None) -> None:
         self.reader = reader
         self.trust = False                       # the text was read before: no text = no fish
@@ -103,6 +108,9 @@ class CatchJudge:
         self._early: Optional[CatchText] = None  # the bar is gone, maybe the reel is over
         self._first: Optional[bool] = None       # what the progress bar said
         self._said: Optional[bool] = None        # what has been counted so far
+        self._last = -1e9                        # when the last catch was counted
+        self._late: Optional[threading.Thread] = None
+        self._now = threading.Event()
 
     @property
     def busy(self) -> bool:
@@ -140,6 +148,7 @@ class CatchJudge:
             return 0, 0
         if w.seen:
             self.trust, end = True, True
+            self._last = time.perf_counter()
         elif w.is_alive():
             return 0, 0
         elif w.failed:
@@ -152,6 +161,57 @@ class CatchJudge:
         self._watch, old = None, self._said
         self._said = end
         return self._change(old, end)
+
+    def next_up(self) -> Tuple[int, int]:
+        """The bar came back nearly empty: this fish was caught and the next one is on already."""
+        a = self.close()
+        self._last = time.perf_counter()
+        return a[0] + 1, a[1]
+
+    @property
+    def counting(self) -> bool:
+        """The macro has stopped, but the last fish may still come in."""
+        return self._late is not None and self._late.is_alive()
+
+    def finish(self, count: Callable, reel: Optional[Tuple[Rect, float]] = None) -> None:
+        """Stop was pressed. The game shows the text of a fish a moment after its reel, so look for it a little
+        longer, without holding anything up. reel: (window, progress) when it was still reeling."""
+        self.settle()
+        self.peek((0, 0, 0, 0), False)
+        w, sure = self._watch, False
+        if reel is not None:
+            count(self.close())
+            rect, p = reel
+            fresh = time.perf_counter() - self._last < self.STAYS     # the last one's text is still there
+            w, sure = CatchText(rect, self.AFTER, self.reader, need=2 if fresh and p < 0.9 else 1), p >= 0.95
+            w.start()
+        elif w is None or not w.is_alive():
+            count(self.close())
+            return
+        self._now.clear()
+
+        def wait() -> None:
+            end = time.perf_counter() + 8
+            while w.is_alive() and time.perf_counter() < end and not self._now.is_set():
+                self._now.wait(0.05)
+            if reel is None:
+                count(self.close())
+                return
+            w.stop()
+            w.join(0.3)
+            if w.seen or (sure and not (self.trust and w.looks >= 3)):     # else: stopped in the middle of a reel
+                self.trust, self._last = self.trust or w.seen, time.perf_counter()
+                count((1, 0))
+        self._late = threading.Thread(target=wait, daemon=True)
+        self._late.start()
+
+    def settle(self) -> None:
+        """Starting again: whatever finish() is still waiting for is decided now."""
+        t = self._late
+        if t is not None and t.is_alive():
+            self._now.set()
+            t.join(1.5)
+        self._late = None
 
     def close(self) -> Tuple[int, int]:
         """The next reel is over, or the macro stops: decide now."""

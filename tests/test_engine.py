@@ -739,6 +739,93 @@ def stop_in_every_state():
     return ", ".join(f"{k} {v:.2f}s" for k, v in out.items())
 
 
+class NextFish(Sim):
+    """A rod that hooks the next fish by itself, and wins with the bar not quite full (Krampus Kutter)."""
+    gap, double = 0.9, True
+
+    def reel_step(self, dt, t):
+        super().reel_step(dt, t)
+        if self.phase == "reel" and self.prog >= 0.90:
+            self.won += 1
+            self.reel_inside.append(1.0)
+            self.go("idle")
+            if self.double and self.won % 2:
+                self.again = t + self.gap
+
+    def update(self, t):
+        if getattr(self, "again", None) and t >= self.again:
+            self.again = None
+            self.start_reel()
+            self.prog = 0.1
+        super().update(t)
+
+
+@test
+def next_fish_by_itself_counts():
+    s = NextFish(win_rate=0.65, lose_rate=0.30, shakes=3, bar_w=0.5)
+    r = Rig(s)
+    assert r.run(fish(6), vmax=150), (r.tel, s.won, s.casts)
+    eq((r.tel.catches, r.tel.lost), (s.won, s.fled), "caught/lost counters")
+    eq(s.casts, 3, "casts for 6 fish")
+
+
+@test
+def a_flash_is_no_second_fish():
+    s = quick(bar_w=0.5)
+    s.flash = lambda t: s.phase == "reel" and s.prog > 0.6 and (t * 1.3) % 1.0 < 0.5
+    r = Rig(s)
+    r.run(fish(4), vmax=150)
+    eq(r.tel.catches, s.won, "catches")
+
+
+def _stopped(text, prog, last=None, first_fish=False):
+    """Stop is pressed while the bar is at prog; text = what the game shows from 0.5 s later on."""
+    from autofisch.screentext import Line
+    s = quick(bar_w=0.5)
+    r = Rig(s)
+    hit = []
+    r.eng.judge.reader = lambda img, k: [Line(t, 0, 0, 1, 1) for t in (text if hit and time.time() > hit[0] + .5 else [])]
+    r.eng.judge.trust = True
+    if last is not None:
+        r.eng.judge._last = time.perf_counter() - last
+
+    def until(r):
+        if s.phase == "reel" and s.prog >= prog and s.clock.t - s.phase_t > .8:
+            hit.append(time.time())
+            return True
+    assert r.run(until, vmax=60)
+    t = time.time()
+    while r.eng.judge.counting and time.time() < t + 6:
+        time.sleep(.02)
+    return r.tel.catches, r.tel.lost
+
+
+@test
+def stop_right_after_the_fish():
+    me, old = "You just caught a Giant Trout at 10.8kg", "You just caught a Nice Red Snapper"
+    eq(_stopped([me], .72), (1, 0), "caught while stopping")
+    eq(_stopped([], .72), (0, 0), "stopped in the middle, nothing caught")
+    eq(_stopped([], .96), (0, 0), "nearly full, but the game says nothing")
+    eq(_stopped([old], .6, last=5), (0, 0), "only the text of the fish before")
+    eq(_stopped([old, me], .6, last=5), (1, 0), "both texts")
+    eq(_stopped(["Extra! Your Smudge caught a Tire"], .72), (0, 0), "the pet's")
+
+
+@test
+def start_again_right_after():
+    from autofisch.screentext import Line
+    s = quick(bar_w=0.5)
+    r = Rig(s)
+    r.eng.judge.reader = lambda img, k: [Line("You just caught a Cod", 0, 0, 1, 1)] if s.phase == "idle" else []
+    r.run(lambda r: s.phase == "reel" and s.prog > .7, vmax=60)
+    r.eng._stop = VEvent()
+    t = time.time()
+    r.eng.start()
+    assert time.time() - t < 2, "start waits for the count"
+    r.eng._stop.set()
+    r.eng.stop()
+
+
 @test
 def start_stop_spam():
     s, r = _real()
